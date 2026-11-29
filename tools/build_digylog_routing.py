@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Build an upload-only overlay from the click-status release, without extracting CRM data."""
+import argparse
+import hashlib
+from pathlib import Path
+import re
+import secrets
+from zipfile import ZipFile
+
+from build_mobile_update import ROOT, fix_index, replace_exact as patch, replace_section, write_overlay
+from build_tracking_update import add_tracking
+from build_digylog_view import view_api, view_index
+
+SRC = ROOT / 'digylog-routing'
+
+
+def route_index(html):
+    html = patch(html, 'async function pvReadSnapshot()', (SRC / 'intent.js').read_text() + '\nasync function pvReadSnapshot()')
+    html = patch(html, '__pvCheckSkew(response);\n      return;', '__pvCheckSkew(response);\n      pvRouteObserve(response);\n      return;')
+    html = patch(html, 'const applied = new Set(ig(data));', 'pvRouteObserve(response, data);\n    const applied = new Set(ig(data));')
+    html = patch(html, 'return{...base,d:rows,delta:1};', 'return pvRouteAttach({...base,d:rows,delta:1},rows);')
+    html = patch(html, 'if(p.delta)__pvAckRows(p.d);', 'if(p.delta){__pvAckRows(p.d);pvRouteAck(p)}')
+    # Intent is recorded inside the interactive add/update/publish commands only,
+    # never in a render, merge, import, generic save effect or history replay.
+    html = patch(html, 'const A=__pvNewId(a);i(D=>[{...v,id:A,_u:__n}',
+                 'const A=__pvNewId(a);pvRouteChange(null,{...v,id:A},n);i(D=>[{...v,id:A,_u:__n}')
+    html = patch(html, 'upd:(v,A)=>{const D=a.find(k=>k.id===v);',
+                 'upd:(v,A)=>{const D=a.find(k=>k.id===v);if(D&&typeof A.statut==="string"&&!(D.livraison==="Livrée"&&n?.role!=="admin"))pvRouteChange(D,{...D,...A},n);')
+    html = patch(html, 'if(!eligible.length)return 0;const ids=',
+                 'if(!eligible.length)return 0;for(const T of eligible)pvRouteChange(T,{...T,agent:owner,_d:0},n);const ids=')
+    anchor = 's.jsx("button",{onClick:f,title:"تسجيل الخروج",'
+    return patch(html, anchor, 's.jsx("a",{href:"digylog-admin.html",className:"shrink-0 rounded-lg border border-emerald-300 px-2 py-1 text-xs font-bold text-emerald-800",title:"ربط متاجر الوكيلات",children:"Digylog"}),' + anchor)
+
+
+def route_api(api, owner_code):
+    if len(owner_code) < 16:
+        raise ValueError('A private, high-entropy settings code of at least 16 characters is required')
+    settings = patch((SRC / 'settings.php').read_text(), '__PV_OWNER_SHA256__', hashlib.sha256(owner_code.encode()).hexdigest())
+    fragments = '\n'.join(f.removeprefix('<?php\n') for f in [settings, (SRC / 'confirmations.php').read_text()])
+    api = replace_section(api, 'function pv_view_token() {', 'function pv_view_get($path, $token)',
+                          fragments + '\nfunction pv_view_token() { return pv_route_token(pv_route_cfg()); }\n\n')
+    api = patch(api, '// Only the authenticated read-only status viewer is enabled for Digylog.', '''// New owner settings and committed confirmation jobs only. Legacy bulk/cron/hook paths stay off.
+    if ($a === 'digylog_route_settings') pv_route_admin($b);
+    if ($a === 'digylog_route_work') { pv_route_guard(); crm_out(pv_route_work()); }''')
+    # Existing Boutique cells/exports keep their local read contract, now reflecting the
+    # same explicit assignments. Leave historical non-roster labels and all UI intact.
+    api = patch(api, "    crm_out(array('ok'=>true, 'stores'=>$stores));", """    $routes=pv_route_roster(crm_read_raw(),pv_route_cfg());
+    foreach (array_keys($stores) as $name) if (isset($routes[crm_agent_key($name)])) unset($stores[$name]);
+    foreach ($routes as $r) if ($r['store']!=='') $stores[$r['name']]=$r['store'];
+    crm_out(array('ok'=>true, 'stores'=>$stores));""")
+    api = patch(api, '  $__sig  = crm_data_sig();', "  header('X-PV-Digylog: ' . pv_route_epoch(pv_route_cfg()));\n  $__sig  = crm_data_sig();")
+    api = patch(api, "  if ($fh) @flock($fh, LOCK_EX);\n\n  // PERF v3.90:", """  if ($k === 'paraveda_orders_v5') {
+    if (!$fh || !@flock($fh, LOCK_EX)) crm_out(array('ok'=>false,'err'=>'order-lock'),503);
+  } elseif ($fh) @flock($fh, LOCK_EX);
+
+  // PERF v3.90:""")
+    api = patch(api, '  $pushBy = ($k', "  $pvJobs = ($k === 'paraveda_orders_v5' && is_array($d)) ? pv_route_capture($d,$__storedO ?? array(),$data,$b) : 0;\n  $pushBy = ($k")
+    api = patch(api, '  crm_audit("write | $k | t=$effT', '''  if ($pvJobs) { // CRM commit and journal succeeded, and the order lock is already released.
+    ignore_user_abort(true);
+    try { pv_route_work(); } catch (Throwable $e) { crm_audit('digylog-route | worker-interrupted'); }
+  }
+  crm_audit("write | $k | t=$effT''')
+    return api
+
+
+def route_admin(sync):
+    if not re.fullmatch(r'[A-Za-z0-9._-]{8,256}', sync):
+        raise ValueError('Unsupported deployment setting')
+    return patch((SRC / 'admin.html').read_text(), '__PV_SYNC__', sync)
+
+
+def build(archive, output, code, index=None, api=None):
+    if bool(index) != bool(api) or any(p and output.resolve() == p.resolve() for p in [index, api, archive]):
+        raise ValueError('Use a matched --index and --api pair and a separate output file')
+    if index:
+        html, php = index.read_bytes().decode(), api.read_bytes().decode()
+    else:
+        with ZipFile(archive) as src:
+            html = view_index(add_tracking(fix_index(src.read('public_html/index.html').decode())))
+            php = view_api(src.read('public_html/api.php').decode())
+    front = re.search(r'\bRd="([^"\n]+)"', html)
+    back = re.search(r"\$SECRET\s*=\s*'([^'\n]+)'", php)
+    if not front or not back or front[1] != back[1]:
+        raise ValueError('Frontend/API deployment settings do not match')
+    write_overlay(output, {'api.php':route_api(php,code), 'digylog-admin.html':route_admin(front[1]), 'index.html':route_index(html)})
+
+
+if __name__ == '__main__':
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--archive', type=Path, default=ROOT / 'public_html1.zip')
+    ap.add_argument('--index', type=Path, help='Installed click-status index.html')
+    ap.add_argument('--api', type=Path, help='Matching click-status api.php')
+    ap.add_argument('--output', type=Path, default=ROOT / 'crm-digylog-routing.zip')
+    ap.add_argument('--owner-code-file', type=Path, help='Private file, outside the repository')
+    opts = ap.parse_args()
+    key = opts.owner_code_file or opts.output.with_suffix('.zip.owner')
+    if not opts.owner_code_file and not key.exists():
+        import os
+        with os.fdopen(os.open(key, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600),'w') as f:
+            f.write('-'.join(''.join(secrets.choice('23456789ABCDEFGHJKLMNPQRSTUVWXYZ') for _ in range(6)) for _ in range(4)) + '\n')
+    build(opts.archive, opts.output, key.read_text().strip(), opts.index, opts.api)
+    print(f'{opts.output.name}: api.php + digylog-admin.html + index.html only; settings OFF until verified on host')

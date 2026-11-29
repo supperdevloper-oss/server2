@@ -13,6 +13,7 @@ sys.path.insert(0, str(HERE.parent / 'tools'))
 from build_mobile_update import ROOT, fix_index, js, replace_exact, replace_section
 from build_tracking_update import add_tracking
 from build_digylog_view import view_api, view_index
+from build_digylog_routing import route_api, route_index, route_admin
 
 KEY = 'paraveda-preview-only'
 
@@ -25,7 +26,7 @@ def sub_once(pattern, replacement, text):
 
 
 def preview_index(text):
-    text = view_index(add_tracking(fix_index(text)))
+    text = route_index(view_index(add_tracking(fix_index(text))))
     text = sub_once(r'\bRd="[a-f0-9]+"', 'Rd="' + KEY + '"', text)
     text = replace_section(text, ',k4=[', ',ug=ee.createContext(null)', ',k4=[]')
     text = replace_section(text, ',vp=[', ',dg=ee.createContext(null)', ',vp=[]')
@@ -62,7 +63,12 @@ def main():
         api = sub_once(r"\$SECRET\s*=\s*'[^']*';", "$SECRET = '" + KEY + "';", read('api.php').decode())
         # Replace only the outbound HTTP transport in this isolated demo. The
         # private fixture file below exists solely inside the volatile WASM FS.
-        api = replace_section(view_api(api), 'function pv_view_get($path, $token) {', 'function pv_view_issue($response)', '''function pv_view_get($path, $token) {
+        # PHP-WASM does not supply the DOCUMENT_ROOT a web SAPI normally sets.
+        api = replace_exact(api, "error_reporting(E_ALL);", "$_SERVER['DOCUMENT_ROOT'] = __DIR__;\nerror_reporting(E_ALL);")
+        api = route_api(view_api(api), 'preview-owner-code-only')
+        api = replace_section(api, 'function pv_route_http($method,$path,$token,$body=null) {', 'function pv_route_directory(',
+                              (HERE / 'route-transport.php').read_text().removeprefix('<?php\n') + '\n')
+        api = replace_section(api, 'function pv_view_get($path, $token) {', 'function pv_view_issue($response)', '''function pv_view_get($path, $token) {
   $routes = json_decode(file_get_contents(__DIR__ . '/.demo-carrier.json'), true);
   $r = $routes[$path] ?? array(404, null);
   return array($r[0], json_encode($r[1]), $r[2] ?? '');
@@ -74,6 +80,10 @@ def main():
         ]}
         for name in ['performance.html','retours.html','quick.html']:
             assets[name] = sub_once(r"\bTOKEN\s*=\s*'[\da-f]+'", "TOKEN='" + KEY + "'", read(name).decode()).encode()
+        # Disable secret entry in the shared demonstration; the owner code and carrier are fictional.
+        admin = route_admin(KEY).replace('<h1>','<p class="msg">معاينة فقط: الحساب والمفتاح تجريبيين. ما تدخل حتى سر حقيقي.</p><h1>')
+        admin = replace_exact(admin, "$('jeton').disabled = j.envToken;", "$('owner').value='preview-owner-code-only';$('owner').readOnly=true;$('jeton').disabled=true;")
+        assets['digylog-admin.html'] = admin.encode()
         assets['pv-cache-guard.js'] = js('pv-cache-guard.js').encode()
         assets['index.html'] = preview_index(read('index.html').decode()).encode()
     print(json.dumps({'api':api, 'assets':{name:base64.b64encode(data).decode('ascii') for name,data in assets.items()}}))

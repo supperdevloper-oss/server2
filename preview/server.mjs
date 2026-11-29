@@ -6,7 +6,7 @@ import {createDemo} from './runtime.mjs';
 const {files,php}=await createDemo();
 const mime={'.html':'text/html; charset=utf-8','.js':'application/javascript; charset=utf-8','.json':'application/json',
   '.css':'text/css','.wasm':'application/wasm','.png':'image/png'};
-const actions=new Set(['ping','add_agent','remove_agent','quick_order','returns_list','returns_scan','returns_control','returns_restock','digylog_order_status']);
+const actions=new Set(['ping','add_agent','remove_agent','quick_order','returns_list','returns_scan','returns_control','returns_restock','digylog_order_status','digylog_route_settings','digylog_route_work']);
 const sendError=(res,status,msg)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify({ok:false,err:msg}))};
 let inFlight=0;
 const server=createServer(async (req,res)=>{
@@ -41,10 +41,10 @@ const server=createServer(async (req,res)=>{
         const ref=new URL(req.headers.referer,'http://preview.invalid');if(ref.searchParams.get('slow')==='1')await wait(3500);
       }
       const headers={};
-      for(const k of ['content-type','x-sync-token','if-none-match'])if(typeof req.headers[k]==='string')headers[k]=req.headers[k];
+      for(const k of ['content-type','x-sync-token','if-none-match','sec-fetch-site'])if(typeof req.headers[k]==='string')headers[k]=req.headers[k];
       const result=await php.run({scriptPath:'/demo/api.php',relativeUri:'/api.php'+url.search,method:req.method,headers,body});
       // Forward only the same-origin snapshot protocol, no PHP source or diagnostics.
-      for(const k of ['content-type','etag','x-crm-time','x-crm-date','content-disposition'])if(result.headers[k]?.[0])res.setHeader(k,result.headers[k][0]);
+      for(const k of ['content-type','etag','x-crm-time','x-crm-date','x-pv-digylog','content-disposition'])if(result.headers[k]?.[0])res.setHeader(k,result.headers[k][0]);
       res.writeHead(result.httpStatusCode);res.end(result.bytes);
     } finally {inFlight--;}
   } catch {

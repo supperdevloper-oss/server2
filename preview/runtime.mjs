@@ -21,6 +21,9 @@ export async function createDemo() {
   php.writeFile('/demo/crm_data.json',JSON.stringify(fixtures));
   php.writeFile('/demo/.demo-carrier.json',JSON.stringify(demoCarrier(fixtures.paraveda_orders_v5.d)));
   php.writeFile('/demo/digylog_cfg.json',JSON.stringify({token:'fixture-not-a-real-key',stores:{[accounts[1].agent]:'Atelier A','Atelier Démo B':'Atelier B'}}));
+  php.writeFile('/demo/.demo-routing.json',JSON.stringify({key:'fixture-not-a-real-key',
+    '/stores':[200,['Inove-shop-ND','Inove-shop-SM','agent-10','Slim-Bio-HJ','Slim-Bio-MR','Atelier A','Atelier B'].map(name=>({name}))],
+    '/networks':[200,[{id:1,name:'Réseau Démo'}]]}));
   // Fixtures already use current pricing. Do not run historical price migrations on them.
   for(const n of ['.city-price-cut-20261028.done','.commission-cut-20261028.done'])php.writeFile('/demo/'+n,'demo');
   return {files,php};

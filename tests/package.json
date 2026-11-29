@@ -1,6 +1,6 @@
 {
   "name": "paraveda-mobile-regression",
   "private": true,
-  "scripts": {"test": "node --test mobile-sync.test.cjs"},
+  "scripts": {"test": "node --test mobile-sync.test.cjs routing-ui.test.cjs"},
   "devDependencies": {"playwright-core": "1.57.0"}
 }

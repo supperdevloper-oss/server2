@@ -15,6 +15,15 @@ function openCRM(){
   const here=new URL(location.href);here.searchParams.set('role',role);
   if($('slow').checked)here.searchParams.set('slow','1');else here.searchParams.delete('slow');history.replaceState(null,'',here);
 }
+// Start at the real settings page after the fixture admin's normal login.
+let openedSettings=false;
+if(args.get('view')==='digylog')$('crm').addEventListener('load',()=>{
+  const doc=$('crm').contentDocument;if(openedSettings||role!=='admin'||!doc?.body)return;
+  const open=()=>{const link=doc.querySelector('a[href="digylog-admin.html"]');if(!link)return;
+    openedSettings=true;observer.disconnect();link.click()};
+  const observer=new MutationObserver(open);observer.observe(doc.body,{childList:true,subtree:true});open();
+  setTimeout(()=>observer.disconnect(),15000);
+});
 // An optional demo link can reveal the changed column even on a narrow phone.
 // This is in the preview wrapper only, not in the uploadable CRM.
 if(args.get('column')==='tracking')$('crm').addEventListener('load',()=>{

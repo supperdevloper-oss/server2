@@ -13,7 +13,12 @@ export function makeFixtures(accounts) {
       livraison:!confirmed?'':['Livrée','Expédier vers','Retour',''][i%4],tracking:confirmed&&i%4!==3?`DEMO-${id}`:'',
       dateCreation,dateConfirmation:confirmed?dateCreation:'',_u:now-i,commission:20};
   });
-  const data={paraveda_users_v1:accounts, paraveda_orders_v5:rows,paraveda_agent_names_v1:agents,
+  // Fictional accounts representing the five requested desks; keep the existing 36-row demo.
+  const desks=['Nadia','Somia','Hafida','Hajar','Meryam'];
+  for(const o of rows) if (!o.tracking) o.telephone='0600000000'; // fake transport exclusively
+  rows[34].agent='Nadia'; // #1035 is an Appel-1 suitable for a confirmation demo
+  const demoUsers=desks.map((agent,i)=>({id:9010+i,role:'user',username:'demo-desk-'+(i+1),password:'preview-only',agent}));
+  const data={paraveda_users_v1:[...accounts,...demoUsers], paraveda_orders_v5:rows,paraveda_agent_names_v1:agents,
     paraveda_catalog_v1:products.map(([nom,prix])=>({nom,prix})),paraveda_villes_v2:cities.map(nom=>({nom,prix:20})),
     paraveda_history_v1:[],paraveda_worktimes_v1:[],paraveda_adspend_v1:[],paraveda_chat_v1:[],
     paraveda_perfrows_v1:[],paraveda_livraison_v1:[],paraveda_remarques_v1:[],paraveda_avances_v1:[],

@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="ar-MA" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="referrer" content="same-origin" />
+    <title>ربط المتاجر · Digylog</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --ink: #182e2b;
+        --muted: #48635f;
+        --line: #cbdcd5;
+        --forest: #145849;
+        --bg: #f1f5f2;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font:
+          16px/1.65 system-ui,
+          sans-serif;
+      }
+      header {
+        background: #133b33;
+        color: white;
+        padding: 12px max(5vw, 16px);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      header a {
+        color: #ddf7ec;
+        text-underline-offset: 3px;
+      }
+      header b {
+        letter-spacing: 0.06em;
+      }
+      main {
+        max-width: 840px;
+        margin: 28px auto;
+        padding: 0 14px 45px;
+      }
+      h1 {
+        font-size: clamp(25px, 5vw, 36px);
+        margin: 0;
+      }
+      h2 {
+        font-size: 20px;
+        margin: 0;
+      }
+      p {
+        margin: 0.4rem 0 0.85rem;
+      }
+      .sub,
+      small {
+        color: var(--muted);
+      }
+      section {
+        background: white;
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        padding: clamp(14px, 3.5vw, 26px);
+        margin: 14px 0;
+      }
+      .line,
+      .btns {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      .line {
+        justify-content: space-between;
+      }
+      .badge {
+        font-size: 0.86rem;
+        padding: 3px 12px;
+        background: #e5ede8;
+        border-radius: 30px;
+      }
+      .badge.on {
+        background: #d3f6e1;
+        color: #134d32;
+      }
+      label {
+        display: block;
+        font-weight: 650;
+      }
+      input {
+        width: 100%;
+        border: 1px solid #9fb7ad;
+        border-radius: 8px;
+        padding: 8px 10px;
+        font: inherit;
+        direction: ltr;
+        text-align: left;
+        color: var(--ink);
+        background: #fcfdfc;
+      }
+      input:focus-visible,
+      button:focus-visible,
+      a:focus-visible {
+        outline: 3px solid #2c8c78;
+        outline-offset: 2px;
+      }
+      input:disabled {
+        background: #eef2ef;
+      }
+      .map {
+        display: grid;
+        grid-template-columns: minmax(100px, 1fr) minmax(130px, 1.5fr);
+        align-items: center;
+        border-top: 1px solid var(--line);
+        padding: 9px 0;
+        gap: 12px;
+      }
+      .map small {
+        display: block;
+        font-weight: 400;
+        font-size: 12px;
+      }
+      .entry {
+        margin: 10px 0;
+      }
+      .entry label {
+        font-size: 14px;
+      }
+      .fields {
+        display: grid;
+        grid-template-columns: minmax(90px, 1fr) minmax(180px, 2fr);
+        gap: 12px;
+      }
+      .msg {
+        border-inline-start: 4px solid #b8cec4;
+        padding: 8px 12px;
+        background: #f1f6f2;
+        white-space: pre-line;
+      }
+      .msg.bad {
+        border-color: #ae4925;
+        background: #fff2e9;
+        color: #783518;
+      }
+      .msg.ok {
+        border-color: #23865c;
+        background: #e5f7ed;
+      }
+      .btns {
+        margin-top: 14px;
+      }
+      button {
+        font: inherit;
+        font-weight: 650;
+        background: white;
+        border: 1px solid #a2b8ad;
+        color: var(--forest);
+        border-radius: 9px;
+        padding: 7px 13px;
+        cursor: pointer;
+      }
+      button.primary {
+        color: white;
+        background: var(--forest);
+        border-color: var(--forest);
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: wait;
+      }
+      .log {
+        padding: 9px 0;
+        border-top: 1px solid var(--line);
+        overflow-wrap: anywhere;
+      }
+      .log bdi {
+        font-weight: 650;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      @media (max-width: 480px) {
+        main {
+          margin-top: 14px;
+        }
+        .fields {
+          grid-template-columns: 1fr;
+        }
+        .btns button {
+          flex: auto;
+        }
+        .map {
+          gap: 8px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <b dir="ltr">Paraveda / Digylog</b>
+      <a href="index.html">الرجوع للـCRM</a>
+    </header>
+    <main>
+      <h1>ربط الوكيلات بالمتاجر</h1>
+      <p class="sub">
+        منين كتأكّد الوكيلة طلبية جديدة، كتتسجّل فالمتجر ديالها فـ
+        <bdi>Digylog → Commandes non envoyées</bdi>
+        . ما كيتصايب حتى بون إرسال.
+      </p>
+      <p id="load" class="msg" role="status">كنقرا الإعدادات ديال هاد الهوست…</p>
+      <div id="app" hidden>
+        <section>
+          <div class="line">
+            <h2>1 · الوكيلة والمتجر ديالها</h2>
+            <span id="state" class="badge"></span>
+          </div>
+          <p class="sub">
+            هادو أسامي الـCRM الحالي، حتى اللي مازال ما عندهم طلبيات. كتب اسم المتجر بالضبط كيفما هو
+            فـDigylog. الخانة الخاوية ما كتصيفط لحتى متجر.
+          </p>
+          <div id="agents"></div>
+        </section>
+        <section>
+          <h2>2 · الاتصال والتفعيل</h2>
+          <p class="sub">
+            التفعيل كيخدم غير على التأكيدات الجداد. الفحص كيتأكد من المتاجر والشبكة بلا ما يخلق طلبية.
+          </p>
+          <div class="fields">
+            <div class="entry">
+              <label for="network">رقم الشبكة · Réseau</label>
+              <input id="network" type="number" min="1" step="1" required />
+            </div>
+            <div class="entry">
+              <label for="jeton">مفتاح Digylog · Jeton API</label>
+              <input id="jeton" type="password" autocomplete="new-password" />
+              <small id="keyState"></small>
+            </div>
+          </div>
+          <div class="entry">
+            <label for="owner">كود التفعيل الخاص (نفس كود ZIP)</label>
+            <input id="owner" type="password" autocomplete="off" maxlength="256" />
+            <small>هاد الكود خاص بصاحب الموقع. مفتاح Digylog وكود التفعيل ما كيبانوش من السيرفر.</small>
+          </div>
+          <div class="btns">
+            <button id="enable" class="primary">تحقّق وفعّل</button>
+            <button id="test">فحص بلا تفعيل</button>
+            <button id="pause" hidden>وقّف الإرسال التلقائي</button>
+          </div>
+          <p id="msg" class="msg" role="status" aria-live="polite" hidden></p>
+        </section>
+        <section>
+          <div class="line">
+            <h2>آخر التأكيدات من بعد التفعيل</h2>
+            <button id="refresh">تحديث اللائحة</button>
+          </div>
+          <p class="sub">
+            رقم CRM هنا هو
+            <bdi>Num</bdi>
+            فـDigylog. إلا بانت «خاص التحقق»، قلّب بهاد الرقم فالمتجر قبل أي إرسال يدوي باش ما توقعش نسخة
+            ثانية.
+          </p>
+          <div id="recent"></div>
+        </section>
+      </div>
+    </main>
+    <script>
+      (() => {
+        'use strict';
+        const SYNC = '__PV_SYNC__',
+          $ = (id) => document.getElementById(id);
+        let revision = '',
+          adminId = null,
+          busy = false;
+        const errors = {
+          token: 'الاتصال ديال CRM مرفوض. دخل من نفس رابط CRM.',
+          'admin-required': 'هاد الصفحة غير للأدمين. دخل بحساب الأدمين من نفس CRM.',
+          'owner-code': 'كود التفعيل غير صحيح. دخل نفس كود ZIP.',
+          'no-digylog-token': 'ما كاينش Jeton API صالح فالهوست. دخلو هنا فالموقع، ماشي فالشات.',
+          'carrier-auth': 'Digylog رفض المفتاح (401/403). راجع Jeton API والصلاحيات ديالو.',
+          'host-no-curl': 'طلب من الهوست يفعّل PHP cURL.',
+          'carrier-unavailable': 'ما وصلناش لـDigylog. راجع الاتصال من الهوست.',
+          'carrier-busy': 'Digylog طلب نتسناو شوية. عاود الفحص من بعد.',
+          'carrier-not-found': 'Digylog ما لقا مسار فحص الحساب. راجع صلاحيات Seller API.',
+          'carrier-response': 'الجواب ديال Digylog ما فيهش اللائحة المنتظرة. ما تفعل حتى تغيير.',
+          'private-dir': 'الهوست ما قدرش يكتب مجلد إعدادات خاص خارج public_html. راجع الصلاحيات مع الهوست.',
+          'busy-or-permission': 'كاينة عملية أخرى أو تعذر قفل الإعدادات فالهوست. عاود جرّب.',
+          'private-config': 'ملف الإعدادات الخاصة ما تقراش. ما عوّضناهش؛ راجع النسخة المحفوظة فالهوست.',
+          'empty-map': 'خاص على الأقل متجر واحد.',
+          'bad-settings': 'راجع رقم الشبكة وأسماء المتاجر والمفتاح.',
+          'stale-settings': 'تبدّلات الإعدادات من جهاز آخر. حدّث الصفحة قبل الحفظ.',
+        };
+        function explain(j) {
+          if (j.err === 'missing-stores')
+            return 'ما لقيناش هاد المتاجر فالحساب بنفس الكتابة: ' + (j.missing || []).join('، ');
+          if (j.err === 'network-mismatch')
+            return (
+              'رقم الشبكة ما كاينش فالحساب. الأرقام اللي رجّع Digylog: ' + (j.available || []).join(', ')
+            );
+          return errors[j.err] || 'تعذّر الاتصال أو هاد نسخة API ماشي مطابقة. ما تأكد حتى تغيير.';
+        }
+        async function call(op, extra = {}) {
+          const r = await fetch('api.php', {
+            method: 'POST',
+            cache: 'no-store',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', 'X-Sync-Token': SYNC },
+            body: JSON.stringify({ action: 'digylog_route_settings', op, adminId, ...extra }),
+          });
+          const j = await r.json();
+          if (!r.ok || j.ok !== true || j.skipped) throw new Error(explain(j));
+          return j;
+        }
+        function say(el, s, ok) {
+          el.textContent = s;
+          el.className = 'msg ' + (ok ? 'ok' : 'bad');
+          el.hidden = false;
+        }
+        function labelReason(r) {
+          if (r === 'unmapped' || r === 'inactive-agent') return 'راجع ربط الوكيلة والمتجر';
+          if (r.startsWith('missing-') || r.startsWith('invalid-') || r === 'bad-phone')
+            return 'راجع معلومات الشحن (' + r + ')';
+          if (r === 'key-changed') return 'تبدّل مفتاح الحساب؛ عاود فحص الإعدادات';
+          if (r === 'private-dir') return errors[r];
+          if (r === 'order-changed') return 'تبدلات الطلبية';
+          if (r === 'tracking-conflict') return 'تعارض رقم التتبع';
+          if (r === 'http-401' || r === 'http-403') return 'Digylog رفض صلاحية إنشاء الطلبية. راجع صلاحيات Jeton API';
+          if (r === 'http-409') return 'ممكن هاد الرقم يكون مسجّل من قبل. قارن Num فـDigylog';
+          if (r === 'prior-attempt' || r === 'unverified' || r === 'transport') return 'قارن Num فـDigylog';
+          return r;
+        }
+        function render(j) {
+          revision = j.revision;
+          $('state').textContent = j.enabled ? 'التلقائي خدام' : 'التلقائي موقوف';
+          $('state').classList.toggle('on', j.enabled);
+          $('pause').hidden = !j.enabled;
+          $('network').value = j.network;
+          $('jeton').disabled = j.envToken;
+          $('keyState').textContent = j.envToken
+            ? 'المفتاح مضبوط من الهوست.'
+            : j.hasToken
+              ? 'كاين مفتاح فالهوست. خلّي الخانة خاوية باش يبقى نفسه.'
+              : 'ما كاينش مفتاح محفوظ؛ دخّل Jeton API ديال حساب البائع.';
+          const list = $('agents');
+          list.replaceChildren();
+          for (const r of j.agents) {
+            const line = document.createElement('label'),
+              name = document.createElement('span'),
+              hint = document.createElement('small'),
+              inp = document.createElement('input');
+            line.className = 'map';
+            name.append(document.createTextNode(r.name));
+            hint.textContent = r.active ? 'كاينة فالـCRM' : 'الربط واجد · الاسم ما باينش دابا فالـCRM';
+            name.append(hint);
+            inp.dataset.agent = r.name;
+            inp.value = r.store;
+            inp.placeholder = 'بلا متجر';
+            inp.maxLength = 180;
+            inp.setAttribute('aria-label', 'Boutique · ' + r.name);
+            line.append(name, inp);
+            list.append(line);
+          }
+          const log = $('recent');
+          log.replaceChildren();
+          if (!j.recent.length) log.textContent = 'مازال ما تسجّل حتى تأكيد جديد لهاد الربط.';
+          const names = {
+            queued: 'فانتظار التسجيل',
+            created: 'تسجلات فـDigylog',
+            blocked: 'ما تصيفطاتش',
+            review: 'خاص التحقق فـDigylog',
+            paused: 'موقوفة · تبدلات الإعدادات',
+          };
+          for (const r of j.recent) {
+            const el = document.createElement('div');
+            el.className = 'log';
+            const ref = document.createElement('bdi');
+            ref.textContent = '#' + r.id + ' · ' + r.agent + ' → ' + (r.store || '—');
+            el.append(
+              ref,
+              document.createTextNode(
+                ' | ' + (names[r.state] || r.state) + (r.reason ? ' · ' + labelReason(r.reason) : ''),
+              ),
+            );
+            log.append(el);
+          }
+          $('app').hidden = false;
+          $('load').hidden = true;
+        }
+        function controls(on) {
+          busy = on;
+          for (const id of ['test', 'enable', 'pause', 'refresh']) $(id).disabled = on;
+        }
+        async function act(op) {
+          if (busy) return;
+          controls(true);
+          const el = $('msg');
+          el.hidden = false;
+          el.className = 'msg';
+          el.textContent = 'كنعالج الطلب…';
+          try {
+            if (op === 'get') {
+              render(await call('get'));
+              el.hidden = true;
+              return;
+            }
+            const stores = Object.fromEntries(
+              [...$('agents').querySelectorAll('input')].map((i) => [i.dataset.agent, i.value.trim()]),
+            );
+            const j = await call(op, {
+              stores,
+              revision,
+              network: $('network').value,
+              ownerCode: $('owner').value.trim(),
+              apiToken: $('jeton').value.trim(),
+            });
+            if (op === 'test') {
+              if (j.tested !== true) throw new Error('الفحص ما تأكدش.');
+              say(
+                el,
+                'الفحص ناجح: المتاجر والشبكة موجودين. ما تبدلاتش الإعدادات وما تصيفطات حتى طلبية.',
+                true,
+              );
+              return;
+            }
+            $('jeton').value = '';
+            $('owner').value = '';
+            render(await call('get'));
+            say(
+              el,
+              j.enabled
+                ? 'تفعّل الربط. عاودو تحميل CRM فالأجهزة. غير التأكيدات الجداد غادي يتسجلو.'
+                : 'الإرسال التلقائي موقوف.',
+              true,
+            );
+          } catch (e) {
+            say(el, e.message || 'تعذر الاتصال.', false);
+          } finally {
+            controls(false);
+          }
+        }
+        for (const op of ['enable', 'test', 'pause']) $(op).onclick = () => act(op);
+        $('refresh').onclick = () => act('get');
+        try {
+          const sid = localStorage.getItem('paraveda_session_v1'),
+            users = JSON.parse(localStorage.getItem('paraveda_users_v1') || '[]');
+          adminId = users.find((u) => !u._del && u.role === 'admin' && String(u.id) === String(sid))?.id;
+        } catch {}
+        if (adminId == null) {
+          say($('load'), errors['admin-required'], false);
+          return;
+        }
+        call('get')
+          .then(render)
+          .catch((e) => say($('load'), e.message, false));
+      })();
+    </script>
+  </body>
+</html>

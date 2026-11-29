@@ -1,4 +1,25 @@
-# Paraveda CRM — سطاطي الطلبية من Digylog
+# Paraveda CRM — ربط الوكيلات بمتاجر Digylog
+
+**[تحميل التحديث الجاهز للرفع: ربط المتاجر](downloads/Paraveda-CRM-Routage-Digylog.zip?raw=true)** · كيحتافظ بإصلاح الهاتف وعمود Tracking وقراءة السطاطي. هادي ملفات تحديث، ماشي باكاب ديال الداتا.
+
+| الوكيلة | المتجر بالضبط فـDigylog |
+|---|---|
+| Nadia | `Inove-shop-ND` |
+| Somia | `Inove-shop-SM` |
+| Hafida | `agent-10` |
+| Hajar | `Slim-Bio-HJ` |
+| Meryam | `Slim-Bio-MR` |
+
+1. فكّ ZIP فالحاسوب بـ7-Zip أو WinRAR بالكود الخاص. احتافظ بنسخة خاصة من الملفات الحالية خارج المجلد العمومي. رفع **`api.php` و`digylog-admin.html` ومن بعد `index.html`** فالمجلد الخدّام ديال CRM. **ما ترفعش ZIP، ما تعوّضش `crm_data.json` ولا `digylog_cfg.json`، وما تمسحش بيانات التليفون.**
+2. دخل من رابط HTTPS ديال CRM بحساب الأدمين، وكليكي على **Digylog**. الصفحة كتقرا الوكيلات من اليوزرز ولائحة البنات ديال هاد الهوست، ماشي من لائحة قديمة. إلا بان «الربط واجد · الاسم ما باينش دابا فالـCRM»، المتجر موجود فالإعدادات ولكن هاد الشي **ما كيخلقش حساب**: راجع اسم الوكيلة فالحساب الحالي. أي وكيلة أخرى بلا ربط صريح ما كنخمّنوش ليها المتجر.
+3. دخل **كود التفعيل** (نفس كود ZIP). إلا كان مفتاح البائع الصحيح محفوظ خلّي خانة Jeton API خاوية؛ إلا ناقص أو تبدّل دخلو فالصفحة ديال الهوست فقط. إلا كان `DIGYLOG_API_TOKEN` مضبوط من الهوست، هو اللي كيتستعمل. زر **«فحص بلا تفعيل»** اختيارِي. **«تحقّق وفعّل»** كيفحص أسامي المتاجر ورقم الشبكة قبل ما يفعّل الإرسال. ما كاين حتى إرسال للقديم. من بعد التفعيل عاودو تحميل CRM فالأجهزة ديال الوكيلات.
+4. فالطلبية الجاية الصحيحة، منين كتولي **Confirmé** وكتتسجّل فالـCRM، كتخلق فالمتجر تحت **Commandes non envoyées**. المسوّدة حتى تخرج من Waiting. فحالة النجاح كيرجع **Tracking** للطلبية نفسها؛ حالة الشحن ما كتتبدّلش وما كيتصايبش BL. من Settings → **آخر التأكيدات** كيبان رقم CRM (`Num` فـDigylog)، الوكيلة، المتجر والنتيجة. إلا كانت المعطيات ناقصة ما كتصيفطش؛ إلا بانت «خاص التحقق» قلّب فالمتجر بنفس `Num`، **ما تعاودش الإرسال على العمياني**.
+
+الملفات الجاهزة مبنية على نفس نسخة CRM ديال التصليح السابق. إلا تبدلات إعدادات المزامنة أو الكود فـ`api.php` أو `index.html` من بعد، **ما ترجعش إعدادات قديمة**: خاص بناء التحديث محلياً من الزوج الخدّام المتطابق (`--index` و`--api`)، بلا مشاركة أسراره.
+
+**قبل التفعيل:** خاص CRM يكون محدود للفريق (HTTPS وحماية الوصول من الهوست). مفتاح المزامنة المشترك فالواجهة ماشي حماية كافية لموقع عمومي. بدّل مفاتيح الباكاب القديم اللي تشارك للعموم، وما تعطينا حتى توكن أو معلومات الزبناء. الفحص على هوستك هو اللي كيأكّد صلاحيات مفتاحك الحقيقي. التراجع: وقّف التلقائي من الصفحة، ثم رجّع غير الملفات الثلاثة الأصلية. هادشي ما كيمسح لا طلبيات CRM لا شي طلبية سبق تسجلات فـDigylog.
+
+### الإصلاح السابق: سطاطي الطلبية من Digylog (قراءة فقط)
 
 **[تحميل التحديث الجاهز: Suivi Digylog](downloads/Paraveda-CRM-Suivi-Digylog.zip?raw=true)** — للنسخة اللي فيها إصلاح الهاتف وعمود Tracking. فكّ الضغط بـ7-Zip أو WinRAR بالكود اللي توصّلتي به فالخاص.
 
@@ -62,7 +83,14 @@ The original repository contains a hosting ZIP, not a frontend source tree. `too
 
 `tools/build_digylog_view.py` builds on that exact Tracking release plus the **outer** PHP API. For a site with custom settings use `--index /private/path/to/tracking-index.html --api /private/path/to/api.php` (the CRM sync keys must match). The upstream transport uses the official Seller API base already in `api.php`: `GET /order/{tracking}/infos` and `GET /historics?trackings={tracking}`. It needs the seller API key on the host, not a browser dashboard session or a client-supplied bearer. The action requires the normal CRM header and a unique saved, non-deleted, non-draft order/tracking match. It returns only status, dates and hubs, not the raw carrier response, customer contact details or product refs. No heartbeat, batch job, webhook or write action is enabled. Only an on-host request can establish that the live key is valid. The preview replaces **only** the carrier transport with local fixture responses in the isolated PHP filesystem.
 
+`tools/build_digylog_routing.py` layers the opt-in confirmation sender on the click-status release. It takes an optional **matched click-status** `--index` and `--api` pair. The private output contains exactly three code files. The random owner code lives in an ignored `.zip.owner` file or an external `--owner-code-file`; only its hash goes into the PHP, never the admin HTML. Encrypt the distributed ZIP with that code. Do not publish the unencrypted build, owner file, raw deployment settings or backups.
+
+- **Activation:** the existing CRM header and active admin selection are needed to view settings; the independent owner code is required for test, enable and pause. Enabling verifies the exact shops (`GET /stores`) and network (`GET /networks`) using the effective Seller API Jeton, not a seller browser session. New settings and per-`num` attempt receipts live in a private `0700` `.pv-digylog-*` directory next to the document root. PHP needs the correct `DOCUMENT_ROOT`, permission to create/write this private directory and outbound HTTPS/cURL. No webroot or shared `/tmp` fallback; no legacy config writes. Back up that private directory with the **current** CRM data when moving hosts, and pause before a move. Preserve the receipts even when disabling sending. Changing the installation path requires restoring the state under the new installation's private directory; verify the mappings and key before re-enabling.
+- **Trigger:** the explicit add/update/publish command attaches intent to the existing durable order delta, bound to the activation revision the client saw. The server checks the live user/agent and the actual before/after transition **after** its normal locked merge. It records the job with the order in the same CRM commit. A fresh snapshot, restore/import, old client, disabled interval, losing edit, stale outbox, missing store, or already tracked/sent/delivered order cannot initiate a parcel. Confirmed drafts become eligible only on publication. A new settings revision invalidates older queued jobs instead of backfilling them.
+- **Delivery:** one bounded job immediately after a successful commit, outside the order lock. For multi-publish or interruption, an open client drains only already-captured jobs. A separate worker lock plus exclusive per-`num` reservation precede the only `POST /orders` (`status=0`, `checkDuplicate=1`). Never call `/orders/send`, fall back to another shop, bulk-retry or infer tracking by position. Only an exact reference and unique valid returned tracking can update the CRM. If the outcome is uncertain, keep the receipt, show the issue and reconcile by reference. The legacy send/admin/cron/import paths stay disconnected. The new integration uses the CRM's existing team trust model; it does not retrofit server login/RBAC into the original public client.
+
 ```sh
+python3 tools/build_digylog_routing.py     # private three-file overlay + private owner code; never publish either plaintext
 python3 tools/build_digylog_view.py        # private index.html + api.php; never publish it unencrypted
 python3 tools/build_tracking_update.py     # private local Tracking overlay; never publish it
 python3 tools/build_mobile_update.py       # private local mobile-only overlay; never publish it
@@ -73,4 +101,4 @@ npm ci --prefix tests
 npm test --prefix tests
 ```
 
-Tests run the distributed frontend in Chromium at a synthetic HTTPS host/subpath, with all network calls intercepted and fictitious users/orders. They exercise a slow multi-MB cold load, login and editing, mobile admin and agent visibility, historical/saved periods, a genuinely empty store, API/JSON/304 recovery, limited phone storage, offline outbox replay and desktop rendering. They verify Tracking placement, both filter menus, search, copy, add/edit/cancel on mobile, and that the separate cancelled view still shows Boutique. They also run the original mobile installer from disk with networking disabled and compare its output byte-for-byte with a fresh mobile-only build. No production endpoint, customer data, or host access is needed.
+Tests run the distributed frontend in Chromium at a synthetic HTTPS host/subpath, with all network calls intercepted and fictitious users/orders. They exercise a slow multi-MB cold load, login and editing, mobile admin and agent visibility, historical/saved periods, a genuinely empty store, API/JSON/304 recovery, limited phone storage, offline outbox replay and desktop rendering. They verify Tracking placement, both filter menus, search, copy, add/edit/cancel on mobile, and that the separate cancelled view still shows Boutique. They also run the original mobile installer from disk with networking disabled and compare its output byte-for-byte with a fresh mobile-only build. For routing, install both `preview/` and `tests/` dependencies. The PHP suite checks exact routing for all five agents, roster/tombstones, verified activation, rejection without fallback, epoch changes, idempotency, ambiguous carrier replies and receipt recovery. A Chromium + PHP test activates via the real settings form, confirms a phone order twice, publishes a confirmed draft and opens the returned tracking from ADMIN. Transport contract tests use offline cURL doubles. No production endpoint, customer data, or host access is needed.

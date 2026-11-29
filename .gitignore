@@ -9,3 +9,6 @@ __pycache__/
 /crm-mobile-update.zip
 /crm-tracking-update.zip
 /crm-digylog-status.zip
+
+/crm-digylog-routing.zip
+*.zip.owner
