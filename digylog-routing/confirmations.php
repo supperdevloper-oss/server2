@@ -14,6 +14,42 @@ function pv_route_shipping($o) {
 function pv_route_carried($o) {
   return !empty($o['dlSent']) || trim((string)($o['tracking'] ?? ''))!=='' || trim((string)($o['livraison'] ?? ''))!=='';
 }
+function pv_route_not_ready($o,$cfg,$roster) {
+  $key=crm_agent_key(pv_route_text($o['agent'] ?? ''));
+  if (empty($roster[$key]['active'])) return 'inactive-agent';
+  if (($cfg['stores'][$key] ?? '')==='') return 'unmapped';
+  return crm_dl_order_missing(pv_route_shipping($o));
+}
+function pv_route_ticket($o,$cfg,$why,$event=null) {
+  $agent=pv_route_text($o['agent'] ?? ''); $key=crm_agent_key($agent);
+  $state=$why===''?'queued':(in_array($why,['inactive-agent','unmapped'],true)?'blocked':'waiting');
+  return ['event'=>$event ?? bin2hex(random_bytes(12)), 'epoch'=>pv_route_epoch($cfg), 'agent'=>$agent,
+    'store'=>$cfg['stores'][$key] ?? '', 'state'=>$state,'reason'=>$why,'at'=>crm_now_ms()];
+}
+/* Unlike a full CRM sync/restore, quick_order and the current-day Storeep feed
+ * mint a new server id only AFTER their duplicate check. Enrol only those actual
+ * inserts, not the rest of the table. Historical sheet backfills stay inert. */
+function pv_route_intake_context($data) {
+  if (!pv_route_native()) return null;
+  $cfg=pv_route_cfg();
+  return pv_route_epoch($cfg)==='off' ? null : [$cfg,pv_route_roster($data,$cfg),crm_business_date()];
+}
+function pv_route_intake(&$o,$context,$sheet) {
+  if (!$context || !pv_route_live($o) || pv_route_carried($o) || ($sheet && $o['dateCreation']!==$context[2])) return 0;
+  $why=pv_route_not_ready($o,$context[0],$context[1]);
+  $o['_pvRoute']=pv_route_ticket($o,$context[0],$why);
+  return $why===''?1:0;
+}
+/* A text field can be fully saved before it loses focus. Do not drop a
+ * matching finish as noop=same; capture still revalidates actor and row. */
+function pv_route_finishing($body,$byId) {
+  if (!is_array($body['digylogConfirm'] ?? null) || !pv_route_native()) return false;
+  foreach ($body['digylogConfirm'] as $id=>$e) {
+    $j=$byId[$id]['_pvRoute'] ?? [];
+    if (($j['reason'] ?? '')==='editing' && ($e['input'] ?? '')==='done' && ($j['epoch'] ?? '')===($e['epoch'] ?? null)) return true;
+  }
+  return false;
+}
 /* Called under the regular CRM write lock, AFTER the normal order merge. Store
  * the outbox entry and its triggering confirmation in the SAME durable write.
  * Never synthesize intent from a current status, a date, an import or a poll. */
@@ -28,11 +64,11 @@ function pv_route_capture(&$rows,$before,$data,$body) {
         $id=$r['id'] ?? null;
         if ((!is_int($id) && !is_string($id)) || !preg_match('/^\d{1,20}$/D',(string)$id)) continue;
         $e=$events[$id] ?? null;
-        if (is_array($e) && ($e['epoch'] ?? null)===$epoch && isset($e['actor']) && pv_route_live($r)) $wanted[$id]=$e;
+        if (is_array($e) && ($e['epoch'] ?? null)===$epoch && isset($e['actor']) && pv_route_live($r)) $wanted[$id]=[$e,$r];
       }
     }
   }
-  if ($wanted) $roster=pv_route_roster($data,$cfg);
+  if ($wanted) { $roster=pv_route_roster($data,$cfg); $storage=pv_route_storage(); }
   foreach ($rows as &$o) {
     if (!is_array($o) || !isset($o['id'])) continue;
     $id=(string)$o['id']; $old=$prior[$id] ?? []; $job=$old['_pvRoute'] ?? null;
@@ -40,21 +76,35 @@ function pv_route_capture(&$rows,$before,$data,$body) {
     unset($o['_pvRoute']);
     if (isset($o['_f']) && is_array($o['_f'])) unset($o['_f']['_pvRoute']);
     if (is_array($job)) $o['_pvRoute']=$job;
-    if (!isset($wanted[$id]) || !empty($old['_del']) || pv_route_live($old) || !pv_route_live($o) ||
+    if (!isset($wanted[$id]) || !$storage || !empty($old['_del']) || !pv_route_live($o) ||
         pv_route_carried($old) || pv_route_carried($o)) continue;
     // A deactivated epoch's queued entry is paused permanently. Only a *new*
     // explicit transition can replace it, and never if a POST was reserved.
-    if ($job && ((!in_array($job['state'],['blocked','paused'],true) &&
-        !($job['state']==='queued' && $job['epoch']!==$epoch)) || file_exists(pv_route_dir().'/num-'.$id.'.json'))) continue;
-    $e=$wanted[$id]; $agent=pv_route_text($o['agent'] ?? ''); $key=crm_agent_key($agent);
+    if ($job && ((!in_array($job['state'],['waiting','blocked','paused'],true) &&
+        !($job['state']==='queued' && $job['epoch']!==$epoch)) || @file_exists(pv_route_receipt_path($storage,$id)))) continue;
+    list($e,$submitted)=$wanted[$id]; $agent=pv_route_text($o['agent'] ?? ''); $key=crm_agent_key($agent);
     $actor=pv_route_user($data,$e['actor']); $role=$actor['role'] ?? '';
     if (crm_agent_key(pv_route_text($e['agent'] ?? ''))!==$key || !in_array($role,['user','admin'],true)) continue;
     if ($role==='user' && ($key==='' || crm_agent_key(pv_route_agent($actor))!==$key ||
         (!empty($old['agent']) && crm_agent_key($old['agent'])!==$key))) continue;
-    $store=$cfg['stores'][$key] ?? '';
-    $why=empty($roster[$key]['active'])?'inactive-agent':($store===''?'unmapped':crm_dl_order_missing(pv_route_shipping($o)));
-    $o['_pvRoute']=['event'=>bin2hex(random_bytes(12)), 'epoch'=>$epoch,'agent'=>$agent,'store'=>$store,
-      'state'=>$why===''?'queued':'blocked','reason'=>$why,'at'=>crm_now_ms()];
+    $why=pv_route_not_ready($o,$cfg,$roster);
+    $waiting=$job && $job['state']==='waiting' && $job['epoch']===$epoch;
+    if (pv_route_live($old)) {
+      // A full-to-full edit on a historical row is NOT a confirmation. Only an
+      // already-captured readiness edge waiting on text entry may finish here.
+      $was=pv_route_not_ready($old,$cfg,$roster);
+      if ($was==='') {
+        if (!$waiting || $job['reason']!=='editing') continue;
+        if ($why==='') {
+          if (($e['input'] ?? '')!=='done') continue;
+          foreach (['nom','telephone','ville','adresse','produit','qte','prix','agent'] as $field) {
+            if ((string)($o[$field] ?? '')!==(string)($submitted[$field] ?? '')) continue 2;
+          }
+        }
+      } elseif ($why!=='' && (!$waiting || $why===$was)) continue;
+    }
+    if ($why==='' && ($e['input'] ?? '')==='typing') $why='editing';
+    $o['_pvRoute']=pv_route_ticket($o,$cfg,$why,$waiting?$job['event']:null);
     if ($why==='') ++$jobs;
   }
   unset($o); return $jobs;
@@ -79,11 +129,11 @@ function pv_route_result($r,$id) {
 /* A receipt is reserved BEFORE the single external POST. A timeout, duplicate,
  * crash or malformed echo requires reconciliation by num; never try another
  * token/endpoint or assume a missing response means the parcel wasn't made. */
-function pv_route_attempt($o,$job,$cfg,$roster) {
+function pv_route_attempt($storage,$o,$job,$cfg,$roster) {
   $id=(string)$o['id']; $key=crm_agent_key($job['agent']);
-  $path=pv_route_dir().'/num-'.$id.'.json';
-  if (file_exists($path)) {
-    $seen=json_decode((string)@file_get_contents($path),true);
+  $path=pv_route_receipt_path($storage,$id);
+  if (@file_exists($path) || @is_link($path)) {
+    $seen=pv_route_load($storage,$path);
     return isset($seen['event'],$seen['result']) && $seen['event']===$job['event'] && is_array($seen['result']) ? $seen['result'] : ['state'=>'review','reason'=>'prior-attempt'];
   }
   if ($job['epoch']!==pv_route_epoch($cfg)) return ['state'=>'paused','reason'=>'settings-changed'];
@@ -91,19 +141,16 @@ function pv_route_attempt($o,$job,$cfg,$roster) {
   if (empty($roster[$key]['active']) || $job['store']==='' || ($cfg['stores'][$key] ?? '')!==$job['store']) return ['state'=>'blocked','reason'=>'unmapped'];
   $o=pv_route_shipping($o);
   $why=crm_dl_order_missing($o);
-  if ($why!=='') return ['state'=>'blocked','reason'=>$why];
+  if ($why!=='') return ['state'=>'waiting','reason'=>$why];
   $token=pv_route_token($cfg);
   if ($token==='' || !hash_equals((string)$cfg['keyHash'],hash('sha256',$token))) return ['state'=>'blocked','reason'=>'key-changed'];
   $body=crm_dl_orders_body($job['store'],$cfg['network'],[crm_dl_order_row($o)],0);
-  $fh=@fopen($path,'x'); // exclusive creation even if the CRM is restored or a worker restarts
-  if (!$fh) return ['state'=>'blocked','reason'=>'private-dir'];
   $record=['event'=>$job['event'],'result'=>['state'=>'review','reason'=>'prior-attempt']];
-  $s=json_encode($record); $ready=@fwrite($fh,$s)===strlen($s) && @fflush($fh); fclose($fh);
-  if (!$ready) return ['state'=>'blocked','reason'=>'private-dir'];
+  if (!pv_route_write($storage,$path,$record,true)) return ['state'=>'blocked','reason'=>'private-dir'];
   $result=pv_route_result(pv_route_http('POST','/orders',$token,$body),$id);
   $record['result']=$result;
   // If receipt finalization fails, the reservation still prevents a second POST.
-  if (!pv_route_put($path,$record)) crm_audit('digylog-route | receipt-finalize-failed | num='.$id);
+  if (!pv_route_write($storage,$path,$record)) crm_audit('digylog-route | receipt-finalize-failed | num='.$id);
   return $result;
 }
 function pv_route_crm_lock() {
@@ -144,17 +191,38 @@ function pv_route_finish($id,$job,$result) {
  * restored database of untracked Confirmé orders, are not a work queue. */
 function pv_route_work() {
   if (pv_route_epoch(pv_route_cfg())==='off') return ['ok'=>true,'worked'=>false];
-  $lock=pv_route_lock(); if (!$lock) return ['ok'=>true,'worked'=>false];
+  $storage=pv_route_storage(); $lock=pv_route_lock($storage); if (!$lock) return ['ok'=>true,'worked'=>false];
   try {
+    if (pv_route_storage()!==$storage) return ['ok'=>false,'err'=>'private-config'];
     $cfg=pv_route_cfg(); $epoch=pv_route_epoch($cfg); if ($epoch==='off') return ['ok'=>true,'worked'=>false];
     $fh=pv_route_crm_lock(); if (!$fh) return ['ok'=>false,'err'=>'crm-busy'];
     try { $data=crm_read_raw(true); } finally { pv_route_unlock($fh); }
     foreach (pv_route_rows($data,'paraveda_orders_v5') as $o) {
       $job=$o['_pvRoute'] ?? null;
       if (($job['state'] ?? '')!=='queued' || ($job['epoch'] ?? '')!==$epoch || !preg_match('/^\d{1,20}$/D',(string)($o['id'] ?? ''))) continue;
-      $result=pv_route_attempt($o,$job,$cfg,pv_route_roster($data,$cfg));
+      $result=pv_route_attempt($storage,$o,$job,$cfg,pv_route_roster($data,$cfg));
       return pv_route_finish((string)$o['id'],$job,$result) ? ['ok'=>true,'worked'=>true] : ['ok'=>false,'err'=>'result-save'];
     }
     return ['ok'=>true,'worked'=>false];
   } finally { pv_route_unlock($lock); }
+}
+
+/* The CRM save is already durable and unlocked. No cron or hosting setting.
+ * Finish one job immediately, then empty small intake batches after the ACK on
+ * FPM/LiteSpeed. The existing open CRM also drains any interrupted remainder. */
+function pv_route_after_commit($jobs) {
+  if ($jobs<1) return;
+  if (function_exists('ignore_user_abort')) ignore_user_abort(true);
+  try { pv_route_work(); } catch (Throwable $e) { crm_audit('digylog-route | worker-interrupted'); }
+  if ($jobs>1 && (function_exists('fastcgi_finish_request') || function_exists('litespeed_finish_request'))) {
+    register_shutdown_function(function() use ($jobs) {
+      try {
+        if (function_exists('fastcgi_finish_request')) fastcgi_finish_request(); else litespeed_finish_request();
+        $until=microtime(true)+12;
+        for ($i=1;$i<min($jobs,16) && microtime(true)<$until;$i++) {
+          $r=pv_route_work(); if (empty($r['worked'])) break;
+        }
+      } catch (Throwable $e) { crm_audit('digylog-route | drain-interrupted'); }
+    });
+  }
 }

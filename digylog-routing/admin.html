@@ -202,13 +202,13 @@
   </head>
   <body>
     <header>
-      <b dir="ltr">Paraveda / Digylog</b>
+      <b dir="ltr">Paraveda / Digylog v2</b>
       <a href="index.html">الرجوع للـCRM</a>
     </header>
     <main>
       <h1>ربط الوكيلات بالمتاجر</h1>
       <p class="sub">
-        منين كتأكّد الوكيلة طلبية جديدة، كتتسجّل فالمتجر ديالها فـ
+        ملي كتتسجّل طلبية كاملة وكتكون Confirmé، كتمشي لمتجر الوكيلة فـ
         <bdi>Digylog → Commandes non envoyées</bdi>
         . ما كيتصايب حتى بون إرسال.
       </p>
@@ -228,7 +228,7 @@
         <section>
           <h2>2 · الاتصال والتفعيل</h2>
           <p class="sub">
-            التفعيل كيخدم غير على التأكيدات الجداد. الفحص كيتأكد من المتاجر والشبكة بلا ما يخلق طلبية.
+            فعّل مرة وحدة. إلا تأكدات الطلبية قبل ما يكمل الاسم، الهاتف، المدينة، العنوان، المنتوج، الكمية والثمن، كيتسنى الـCRM حتى تتسجّل المعلومة الناقصة. التفعيل بوحدو ما كيصيفط حتى طلبية قديمة.
           </p>
           <div class="fields">
             <div class="entry">
@@ -282,13 +282,15 @@
           'owner-code': 'كود التفعيل غير صحيح. دخل نفس كود ZIP.',
           'no-digylog-token': 'ما كاينش Jeton API صالح فالهوست. دخلو هنا فالموقع، ماشي فالشات.',
           'carrier-auth': 'Digylog رفض المفتاح (401/403). راجع Jeton API والصلاحيات ديالو.',
-          'host-no-curl': 'طلب من الهوست يفعّل PHP cURL.',
+          'host-no-curl': 'PHP ما لقااش cURL للاتصال بـDigylog. ما تصيفطات حتى طلبية.',
           'carrier-unavailable': 'ما وصلناش لـDigylog. راجع الاتصال من الهوست.',
           'carrier-busy': 'Digylog طلب نتسناو شوية. عاود الفحص من بعد.',
           'carrier-not-found': 'Digylog ما لقا مسار فحص الحساب. راجع صلاحيات Seller API.',
           'carrier-response': 'الجواب ديال Digylog ما فيهش اللائحة المنتظرة. ما تفعل حتى تغيير.',
-          'private-dir': 'الهوست ما قدرش يكتب مجلد إعدادات خاص خارج public_html. راجع الصلاحيات مع الهوست.',
-          'busy-or-permission': 'كاينة عملية أخرى أو تعذر قفل الإعدادات فالهوست. عاود جرّب.',
+          'private-dir': 'الـCRM ما قدرش يحفظ ملف الربط. تأكد أن المجلد ديال CRM قابل للكتابة وفيه مساحة. ما تبدّلش الصلاحيات لـ777.',
+          'busy-or-permission': 'تعذّر قفل ملف الربط. تسنّى لحظة وعاود جرّب؛ إلا بقى نفس المشكل تأكد أن PHP يقدر يكتب فمجلد CRM.',
+          'storage-crypto': 'هاد نسخة PHP ما فيها لا OpenSSL AES-GCM لا Sodium. ما حفظناش المفتاح بلا تشفير.',
+          'state-missing': 'كاين سجل إرسال سابق فالـCRM، ولكن ملفات الربط ديالو ما بايناش. رجّع ملفات الربط من نفس النسخة باش ما تتصيفط حتى طلبية مرتين.',
           'private-config': 'ملف الإعدادات الخاصة ما تقراش. ما عوّضناهش؛ راجع النسخة المحفوظة فالهوست.',
           'empty-map': 'خاص على الأقل متجر واحد.',
           'bad-settings': 'راجع رقم الشبكة وأسماء المتاجر والمفتاح.',
@@ -322,8 +324,12 @@
         }
         function labelReason(r) {
           if (r === 'unmapped' || r === 'inactive-agent') return 'راجع ربط الوكيلة والمتجر';
-          if (r.startsWith('missing-') || r.startsWith('invalid-') || r === 'bad-phone')
-            return 'راجع معلومات الشحن (' + r + ')';
+          if (r === 'editing') return 'ملي تسالي الكتابة وتخرج من الخانة غادي تتسجّل';
+          if (r === 'bad-phone') return 'راجع رقم الهاتف';
+          if (r.startsWith('missing-') || r.startsWith('invalid-')) {
+            const field = {nom:'الاسم', telephone:'الهاتف', ville:'المدينة', adresse:'العنوان', produit:'المنتوج', qte:'الكمية', prix:'الثمن'}[r.split('-')[1]];
+            return field ? 'راجع ' + field : 'راجع معلومات الشحن';
+          }
           if (r === 'key-changed') return 'تبدّل مفتاح الحساب؛ عاود فحص الإعدادات';
           if (r === 'private-dir') return errors[r];
           if (r === 'order-changed') return 'تبدلات الطلبية';
@@ -334,6 +340,7 @@
           return r;
         }
         function render(j) {
+          if (j.routingVersion !== 2) throw new Error('باقي خدام api.php القديم. عوّض الملفات الثلاثة من نفس ZIP فالمجلد ديال CRM وعاود تحميل الصفحة.');
           revision = j.revision;
           $('state').textContent = j.enabled ? 'التلقائي خدام' : 'التلقائي موقوف';
           $('state').classList.toggle('on', j.enabled);
@@ -368,6 +375,7 @@
           log.replaceChildren();
           if (!j.recent.length) log.textContent = 'مازال ما تسجّل حتى تأكيد جديد لهاد الربط.';
           const names = {
+            waiting: 'فانتظار تكملة الطلبية',
             queued: 'فانتظار التسجيل',
             created: 'تسجلات فـDigylog',
             blocked: 'ما تصيفطاتش',
@@ -432,7 +440,7 @@
             say(
               el,
               j.enabled
-                ? 'تفعّل الربط. عاودو تحميل CRM فالأجهزة. غير التأكيدات الجداد غادي يتسجلو.'
+                ? 'تفعّل الربط. عاودو تحميل CRM فالأجهزة. التأكيد أو تكملة الطلبية المؤكدة غادي يسجّلها بلا إعادة تأكيد.'
                 : 'الإرسال التلقائي موقوف.',
               true,
             );

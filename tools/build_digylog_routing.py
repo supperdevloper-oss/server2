@@ -2,6 +2,7 @@
 """Build an upload-only overlay from the click-status release, without extracting CRM data."""
 import argparse
 import hashlib
+import hmac
 from pathlib import Path
 import re
 import secrets
@@ -18,6 +19,7 @@ def route_index(html):
     html = patch(html, 'async function pvReadSnapshot()', (SRC / 'intent.js').read_text() + '\nasync function pvReadSnapshot()')
     html = patch(html, '__pvCheckSkew(response);\n      return;', '__pvCheckSkew(response);\n      pvRouteObserve(response);\n      return;')
     html = patch(html, 'const applied = new Set(ig(data));', 'pvRouteObserve(response, data);\n    const applied = new Set(ig(data));')
+    html = patch(html, 'if(d[String(r.id)]!==__pvRowHash(r))out.push(r)', 'if(d[String(r.id)]!==__pvRowHash(r)||pvRouteNeedsCommit(r.id))out.push(r)')
     html = patch(html, 'return{...base,d:rows,delta:1};', 'return pvRouteAttach({...base,d:rows,delta:1},rows);')
     html = patch(html, 'if(p.delta)__pvAckRows(p.d);', 'if(p.delta){__pvAckRows(p.d);pvRouteAck(p)}')
     # Intent is recorded inside the interactive add/update/publish commands only,
@@ -25,18 +27,43 @@ def route_index(html):
     html = patch(html, 'const A=__pvNewId(a);i(D=>[{...v,id:A,_u:__n}',
                  'const A=__pvNewId(a);pvRouteChange(null,{...v,id:A},n);i(D=>[{...v,id:A,_u:__n}')
     html = patch(html, 'upd:(v,A)=>{const D=a.find(k=>k.id===v);',
-                 'upd:(v,A)=>{const D=a.find(k=>k.id===v);if(D&&typeof A.statut==="string"&&!(D.livraison==="Livrée"&&n?.role!=="admin"))pvRouteChange(D,{...D,...A},n);')
+                 'upd:(v,A)=>{const D=a.find(k=>k.id===v);if(D&&!(D.livraison==="Livrée"&&n?.role!=="admin"))pvRouteChange(D,{...D,...A},n);')
     html = patch(html, 'if(!eligible.length)return 0;const ids=',
                  'if(!eligible.length)return 0;for(const T of eligible)pvRouteChange(T,{...T,agent:owner,_d:0},n);const ids=')
     anchor = 's.jsx("button",{onClick:f,title:"تسجيل الخروج",'
     return patch(html, anchor, 's.jsx("a",{href:"digylog-admin.html",className:"shrink-0 rounded-lg border border-emerald-300 px-2 py-1 text-xs font-bold text-emerald-800",title:"ربط متاجر الوكيلات",children:"Digylog"}),' + anchor)
 
 
+def route_intakes(api):
+    # These two actions append new server-minted orders directly (not through
+    # the browser delta). Keep their existing dedup, agent assignment and ACKs.
+    for name in ('crm_sheet_orders', 'crm_quick_order'):
+        start = f'function {name}($b) {{'
+        if api.count(start) != 1:
+            raise ValueError('Unknown intake implementation')
+        i = api.index(start)
+        part = api[i:api.index('\n}\n', i)]
+        out = patch(part, 'if ($fh) @flock($fh, LOCK_EX);',
+                    "if (!$fh || !@flock($fh,LOCK_EX)) crm_out(['ok'=>false,'err'=>'order-lock'],503);")
+        if name == 'crm_sheet_orders':
+            out = patch(out, '  $addedBy = array();', '  $pvCtx=pv_route_intake_context($data); $pvJobs=0;\n  $addedBy = array();')
+            out = patch(out, '    $cur[] = $o;', '    $pvJobs+=pv_route_intake($o,$pvCtx,true);\n    $cur[] = $o;')
+        else:
+            out = patch(out, '  $cur[] = $o;', '  $pvJobs=pv_route_intake($o,pv_route_intake_context($data),false);\n  $cur[] = $o;')
+        check = "  if (!$ok) crm_out(array('ok'=>false, 'err'=>'write-failed'), 500);"
+        api = patch(api, part, patch(out, check, check + '\n  pv_route_after_commit($pvJobs);'))
+    return api
+
+
 def route_api(api, owner_code):
     if len(owner_code) < 16:
         raise ValueError('A private, high-entropy settings code of at least 16 characters is required')
     settings = patch((SRC / 'settings.php').read_text(), '__PV_OWNER_SHA256__', hashlib.sha256(owner_code.encode()).hexdigest())
-    fragments = '\n'.join(f.removeprefix('<?php\n') for f in [settings, (SRC / 'confirmations.php').read_text()])
+    # Keep repeat uploads decryptable without using the public CRM sync key, the
+    # browser's credentials, the owner verifier, or any secret from the old dump.
+    seal_key = hmac.digest(owner_code.encode(), b'paraveda/route-storage/v2', 'sha256').hex()
+    storage = patch((SRC / 'storage.php').read_text(), '__PV_SEAL_KEY__', seal_key)
+    fragments = '\n'.join(f.removeprefix('<?php\n') for f in [storage, settings, (SRC / 'confirmations.php').read_text()])
     api = replace_section(api, 'function pv_view_token() {', 'function pv_view_get($path, $token)',
                           fragments + '\nfunction pv_view_token() { return pv_route_token(pv_route_cfg()); }\n\n')
     api = patch(api, '// Only the authenticated read-only status viewer is enabled for Digylog.', '''// New owner settings and committed confirmation jobs only. Legacy bulk/cron/hook paths stay off.
@@ -54,13 +81,10 @@ def route_api(api, owner_code):
   } elseif ($fh) @flock($fh, LOCK_EX);
 
   // PERF v3.90:""")
+    api = patch(api, 'if ($prevJson === $newJson) {', 'if ($prevJson === $newJson && !($IS_DELTA && pv_route_finishing($b,$__byId))) {')
     api = patch(api, '  $pushBy = ($k', "  $pvJobs = ($k === 'paraveda_orders_v5' && is_array($d)) ? pv_route_capture($d,$__storedO ?? array(),$data,$b) : 0;\n  $pushBy = ($k")
-    api = patch(api, '  crm_audit("write | $k | t=$effT', '''  if ($pvJobs) { // CRM commit and journal succeeded, and the order lock is already released.
-    ignore_user_abort(true);
-    try { pv_route_work(); } catch (Throwable $e) { crm_audit('digylog-route | worker-interrupted'); }
-  }
-  crm_audit("write | $k | t=$effT''')
-    return api
+    api = patch(api, '  crm_audit("write | $k | t=$effT', '  pv_route_after_commit($pvJobs);\n  crm_audit("write | $k | t=$effT')
+    return route_intakes(api)
 
 
 def route_admin(sync):

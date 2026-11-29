@@ -32,40 +32,6 @@ function pv_route_guard() {
   header_remove('Access-Control-Allow-Origin');
   if (!pv_route_native()) crm_out(['ok'=>false,'err'=>'token'],403);
 }
-/* Fixed per installation, not the CRM's dynamically elected primary/mirror and
- * never a temp-dir or webroot fallback. Fail closed on restricted shared hosts. */
-function pv_route_dir() {
-  $root = (string)($_SERVER['DOCUMENT_ROOT'] ?? '');
-  $root = $root !== '' ? realpath($root) : false;
-  if (!$root || $root==='/' || !is_dir($root)) return null;
-  $dir = rtrim(dirname($root),'/').'/.pv-digylog-'.substr(hash('sha256',__DIR__),0,16);
-  return is_link($dir) ? null : $dir;
-}
-function pv_route_cfg() {
-  $dir = pv_route_dir(); if ($dir===null) return [];
-  $path = $dir.'/config.json';
-  if (!file_exists($path)) return [];
-  $cfg = json_decode((string)@file_get_contents($path),true);
-  return is_array($cfg) && isset($cfg['revision']) ? $cfg : ['broken'=>true];
-}
-function pv_route_lock($prepare=false) {
-  $dir = pv_route_dir(); if ($dir===null) return false;
-  if (!is_dir($dir) && (!$prepare || (!@mkdir($dir,0700) && !is_dir($dir)))) return false;
-  $fh = @fopen($dir.'/worker.lock','c');
-  if ($fh && @flock($fh,LOCK_EX|LOCK_NB)) return $fh;
-  if ($fh) fclose($fh);
-  return false;
-}
-function pv_route_unlock($fh) { flock($fh, LOCK_UN); fclose($fh); }
-function pv_route_put($path, $value) {
-  $json = json_encode($value,JSON_UNESCAPED_UNICODE);
-  if ($json === false) return false;
-  $tmp = $path.'.tmp.'.bin2hex(random_bytes(8));
-  if (@file_put_contents($tmp,$json,LOCK_EX) !== strlen($json) || !@chmod($tmp,0600) || !@rename($tmp,$path)) {
-    @unlink($tmp); return false;
-  }
-  return true;
-}
 function pv_route_epoch($cfg) {
   return !empty($cfg['enabled']) && preg_match('/^[a-f0-9]{24}$/D',(string)($cfg['revision'] ?? '')) ? $cfg['revision'] : 'off';
 }
@@ -101,6 +67,12 @@ function pv_route_roster($data, $cfg) {
   $active=array_diff_key($active,$blocked);
   foreach (pv_route_presets() as $n=>$s) $preset[crm_agent_key($n)]=['name'=>$n,'store'=>$s];
   if (!isset($cfg['stores'])) foreach ((array)(pv_route_legacy()['stores'] ?? []) as $n=>$s) $legacy[crm_agent_key($n)]=pv_route_text($s);
+  // Confirmed spelling in this CRM: somiya. Don't invent another login and
+  // don't conflate two distinct live accounts if both spellings really exist.
+  if (isset($active['somiya']) && !isset($active['somia'])) {
+    $preset['somiya']=['name'=>$active['somiya'],'store'=>$cfg['stores']['somia'] ?? $preset['somia']['store']];
+    unset($preset['somia']);
+  }
   $all=[];
   foreach (array_unique(array_merge(array_keys($preset),array_keys($active))) as $k) {
     $all[$k]=['name'=>$active[$k] ?? $preset[$k]['name'], 'active'=>isset($active[$k]),
@@ -138,11 +110,11 @@ function pv_route_admin($b) {
     foreach (pv_route_rows($data,'paraveda_orders_v5') as $o) {
       if (!empty($o['_del']) || empty($o['_pvRoute']['state'])) continue;
       $j=$o['_pvRoute']; $state=$j['state'];
-      if ($state==='queued' && $j['epoch']!==pv_route_epoch($cfg)) $state='paused';
+      if (in_array($state,['queued','waiting'],true) && $j['epoch']!==pv_route_epoch($cfg)) $state='paused';
       $recent[]=['id'=>(string)$o['id'],'agent'=>$j['agent'],'store'=>$j['store'],'state'=>$state,'reason'=>$j['reason'] ?? '', 'at'=>$j['at']];
     }
     usort($recent,function($a,$b){return $b['at']<=>$a['at'];});
-    crm_out(['ok'=>true,'agents'=>array_values($roster),'enabled'=>pv_route_epoch($cfg)!=='off',
+    crm_out(['ok'=>true,'routingVersion'=>2,'agents'=>array_values($roster),'enabled'=>pv_route_epoch($cfg)!=='off',
       'revision'=>$cfg['revision'] ?? '', 'network'=>(int)($cfg['network'] ?? pv_route_legacy()['network'] ?? 1),
       'hasToken'=>pv_route_token($cfg)!=='', 'envToken'=>trim((string)getenv('DIGYLOG_API_TOKEN'))!=='', 'recent'=>array_slice($recent,0,30)]);
   }
@@ -176,15 +148,23 @@ function pv_route_admin($b) {
     if ($new!=='') $cfg['apiToken']=$token;
     $cfg['stores']=$stores; $cfg['network']=$network; $cfg['keyHash']=hash('sha256',$token);
   }
-  $lock=pv_route_lock(true);
-  if (!$lock) crm_out(['ok'=>false,'err'=>is_dir((string)pv_route_dir())?'busy-or-permission':'private-dir'],503);
+  $storage=pv_route_storage();
+  if (!$storage) crm_out(['ok'=>false,'err'=>'private-config'],503);
+  if ($storage['sealed'] && pv_route_cipher()==='') crm_out(['ok'=>false,'err'=>'storage-crypto'],503);
+  // A moved, inaccessible or half-restored ledger is not a fresh installation.
+  // Never create a second empty receipt history when the CRM knows about jobs.
+  if (!isset($cfg['revision'])) foreach (pv_route_rows($data,'paraveda_orders_v5') as $o) {
+    if (isset($o['_pvRoute']['event'])) crm_out(['ok'=>false,'err'=>'state-missing'],409);
+  }
+  $lock=pv_route_lock($storage);
+  if (!$lock) crm_out(['ok'=>false,'err'=>'busy-or-permission'],503);
   $latest=pv_route_cfg();
   if (!empty($latest['broken']) || ($b['revision'] ?? null)!==($latest['revision'] ?? '')) {
     pv_route_unlock($lock); crm_out(['ok'=>false,'err'=>'stale-settings'],409);
   }
   $cfg['enabled']=$op==='enable';
   if ($cfg!==$latest) $cfg['revision']=bin2hex(random_bytes(12));
-  $ok=pv_route_put(pv_route_dir().'/config.json',$cfg);
+  $ok=pv_route_storage()===$storage && pv_route_write($storage,$storage['config'],$cfg) && pv_route_cfg()===$cfg;
   pv_route_unlock($lock);
   crm_out($ok ? ['ok'=>true,'enabled'=>$cfg['enabled']] : ['ok'=>false,'err'=>'private-dir'],$ok?200:503);
 }

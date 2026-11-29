@@ -6,7 +6,7 @@ import {PHP, loadPHPRuntime, setPhpIniEntries} from '@php-wasm/universal';
 import {makeFixtures, demoCarrier} from './fixtures.mjs';
 
 const here=fileURLToPath(new URL('.',import.meta.url));
-export async function createDemo() {
+export async function createDemo({restricted=true}={}) {
   const {api,assets}=JSON.parse(execFileSync('python3',[here+'prepare.py'],{encoding:'utf8',maxBuffer:16*1024*1024}));
   const files=new Map(Object.entries(assets).map(([n,b])=>['/app/'+n,Buffer.from(b,'base64')]));
   files.set('/app/',files.get('/app/index.html'));
@@ -14,7 +14,9 @@ export async function createDemo() {
   const php=new PHP(await loadPHPRuntime(await getPHPLoaderModule()));
   // Volatile WASM filesystem only: do NOT mount the repo, local PHP files, or
   // any hosting directory. Only the fixed script path below can be executed.
-  await setPhpIniEntries(php,{allow_url_fopen:'0',allow_url_include:'0',disable_functions:'curl_exec,curl_multi_exec,fsockopen,pfsockopen,stream_socket_client,proc_open,popen,exec,shell_exec,system,passthru'});
+  // PHP-WASM needs its own virtual bootstrap in /internal. The domain parent
+  // and the old private state path are still outside open_basedir, like the host.
+  await setPhpIniEntries(php,{...(restricted?{open_basedir:'/demo:/internal'}:{}),allow_url_fopen:'0',allow_url_include:'0',disable_functions:'curl_exec,curl_multi_exec,fsockopen,pfsockopen,stream_socket_client,proc_open,popen,exec,shell_exec,system,passthru'});
   php.mkdir('/demo');php.writeFile('/demo/api.php',api);
   const accounts=JSON.parse(readFileSync(here+'accounts.json','utf8'));
   const fixtures=makeFixtures(accounts);

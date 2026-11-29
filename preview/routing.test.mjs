@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {createDemo} from './runtime.mjs';
 
 const expected={Nadia:'Inove-shop-ND',Somia:'Inove-shop-SM',Hafida:'agent-10',Hajar:'Slim-Bio-HJ',Meryam:'Slim-Bio-MR'};
 const orders='paraveda_orders_v5', users='paraveda_users_v1';
 const H={'Content-Type':'application/json','X-Sync-Token':'paraveda-preview-only','Sec-Fetch-Site':'same-origin'};
-async function fixture(t,seed=()=>{}) {
-  const {php}=await createDemo();t.after(()=>php.exit());
+async function fixture(t,seed=()=>{},options={}) {
+  const {php}=await createDemo(options);t.after(()=>php.exit());
   const read=n=>JSON.parse(php.readFileAsText('/demo/'+n)), put=(n,v)=>php.writeFile('/demo/'+n,JSON.stringify(v));
   const db=read('crm_data.json');seed(db,read,put);put('crm_data.json',db);
   const run=(body,headers=H,uri='/api.php')=>php.run({scriptPath:'/demo/api.php',relativeUri:uri,headers,
@@ -33,7 +34,7 @@ test('owner settings: exact five, current accounts even without orders, no ghost
     db.paraveda_agent_names_v1.d.push(' NADIA ','Removed Desk');db.paraveda_agent_deleted_v1={t:Date.now(),d:['removed desk']};
     const cfg=read('digylog_cfg.json');Object.assign(cfg,{autoSend:1,enabled:1,sentType:1,defaultStore:'NEVER USE',sellerToken:'PRIVATE-SESSION'});cfg.stores.Nadia='wrong-old-name';put('digylog_cfg.json',cfg);
   });
-  const raw=f.read('crm_data.json'),legacy=f.read('digylog_cfg.json');const p=await f.page();assert.equal(p.enabled,false);assert.equal(await f.epoch(),'off');
+  const raw=f.read('crm_data.json'),legacy=f.read('digylog_cfg.json');const p=await f.page();assert.equal(p.routingVersion,2);assert.equal(p.enabled,false);assert.equal(await f.epoch(),'off');
   const m=Object.fromEntries(p.agents.map(a=>[a.name,a]));for(const [n,s] of Object.entries(expected))assert.equal(m[n].store,s);
   assert.equal(m.Somia.active,false);assert.equal(m.Nadia.active,true);assert.equal(m['New Desk'].store,'');
   assert.equal(m['Deleted Desk'],undefined);assert.equal(m['Removed Desk'],undefined);assert.equal(m.AYA,undefined);
@@ -153,4 +154,105 @@ pv_route_http('GET','/stores','offline-key');pv_route_http('GET','/networks','of
   assert.deepEqual(calls.map(c=>c[0]),['stores','networks','orders'].map(p=>'https://api.digylog.com/api/v2/seller/'+p));
   assert.deepEqual(calls.map(c=>c[1]),['GET','GET','POST']);for(const c of calls){assert.deepEqual(c[2],['Accept: application/json','Content-Type: application/json','Referer: https://apiseller.digylog.com','Authorization: Bearer offline-key']);assert.deepEqual(c.slice(3,5),[8,8]);assert.equal(c[6],false)}
   assert.equal(calls[0][5],null);assert.equal(calls[1][5],null);assert.deepEqual(JSON.parse(calls[2][5]),{store:'agent-10',status:0,checkDuplicate:1,orders:[{num:'42'}]});
+});
+
+const hash=s=>createHash('sha256').update(s).digest('hex');
+const localCfg='/demo/.pv-digylog-config.php', oldDir='/.pv-digylog-'+hash('/demo').slice(0,16);
+const receipt=id=>'/demo/.pv-digylog-num-'+hash(String(id))+'.php';
+
+test('shared host: forbidden domain parent, no mkdir/chmod required; token and receipts sealed, atomic and not HTTP-readable',async t=>{
+  const f=await fixture(t,(db,read,put)=>{const c=read('digylog_cfg.json');delete c.token;put('digylog_cfg.json',c);db[orders].d.push(newRow(4321,'Hafida'))});
+  const {php}=f, legacy=f.read('digylog_cfg.json');
+  php.writeFile('/demo/probe.php',`<?php echo json_encode(['allowed'=>ini_get('open_basedir'),'oldMkdir'=>@mkdir('${oldDir}',0700)]);`);
+  const probe=await php.run({scriptPath:'/demo/probe.php'});assert.equal(probe.json.oldMkdir,false);assert.match(probe.json.allowed,/\/demo/);
+  assert.equal((await f.page()).hasToken,false);assert.equal((await f.operate('test',{apiToken:'fixture-not-a-real-key'})).ok,true);
+  assert.equal(php.fileExists(localCfg),false);assert.equal((await f.operate('enable',{apiToken:'fixture-not-a-real-key'})).enabled,true);
+  assert.deepEqual(f.read('digylog_cfg.json'),legacy);assert.equal(php.fileExists(oldDir),false);
+  const on=await f.epoch();assert.notEqual(on,'off');const o=f.change(f.row(4321),{statut:'Confirmé'});
+  await f.run(f.post([o],{4321:f.event(o,9012,on)}));assert.equal(f.row(4321).tracking,'DEMO-NEW-4321');
+  const raw=php.readFileAsText(localCfg);
+  for(const p of [localCfg,receipt(4321)]){
+    const s=php.readFileAsText(p);assert.match(s,/^<\?php [^\n]*__halt_compiler\(\);\n[GX][A-Za-z0-9+/=]+$/);
+    assert.doesNotMatch(s,/fixture-not-a-real-key|DEMO-NEW-|apiToken|Inove-shop|preview-owner|0600000000/);
+    const direct=await php.run({scriptPath:p,relativeUri:p.slice(5)});assert.equal(direct.httpStatusCode,404);assert.equal(direct.text,'');
+  }
+  assert.equal(php.listFiles('/demo').filter(n=>n.includes('.pv-digylog-tmp-')).length,0);
+  assert.doesNotMatch((await f.admin('get')).text,/fixture-not-a-real-key|PV_ROUTE_SEAL_KEY/);
+  // A locally served file cannot be interpreted as another type of state, and
+  // neither corrupt ciphertext nor lost receipts causes a fresh config write.
+  php.writeFile(localCfg,php.readFileAsText(receipt(4321)));assert.equal((await f.page()).err,'private-config');
+  assert.equal(await f.epoch(),'off');assert.equal((await f.work()).json.worked,false);
+  php.writeFile(localCfg,raw);assert.equal(await f.epoch(),on);php.unlink(localCfg);
+  assert.equal((await f.page()).err,'private-config');php.unlink('/demo/.pv-digylog-worker.lock');
+  assert.equal((await f.page()).err,'private-config','orphan receipt still pins history without either sentinel');assert.equal(f.attempts().length,1);
+});
+
+test('ready edge: status first or last, last shipping field committed later, actual somiya route, never send a ready backlog/losing edit',async t=>{
+  const f=await fixture(t,(db,read,put)=>{
+    db[users].d.find(u=>u.agent==='Somia').agent='somiya';
+    const legacy=read('digylog_cfg.json');legacy.stores.somiya='wrong-old-name';put('digylog_cfg.json',legacy);
+    for(const [id,delta] of [[4400,{adresse:''}],[4401,{statut:'Confirmé',prix:0}],[4402,{statut:'Confirmé'}],
+        [4403,{statut:'Confirmé',telephone:'invalid'}],[4404,{_d:1,statut:'Confirmé'}],[4405,{statut:'Confirmé',adresse:'',_u:Date.now()-200,_f:{adresse:Date.now()-200}}]]) db[orders].d.push(newRow(id,'somiya',delta));
+  });
+  const desks=(await f.page()).agents;assert.equal(desks.find(x=>x.name==='somiya').store,'Inove-shop-SM');assert.ok(!desks.some(x=>x.name==='Somia'));
+  await f.operate('enable');const epoch=await f.epoch();assert.equal((await f.work()).json.worked,false);
+  const save=async(o,who=9011,events=true,gen=epoch)=>f.run(f.post([o],events?{[o.id]:f.event(o,who,gen)}:{}));
+  await save(f.change(f.row(4400),{statut:'Confirmé'}));assert.equal(f.row(4400)._pvRoute.state,'waiting');assert.equal(f.row(4400)._pvRoute.reason,'missing-adresse');assert.equal(f.attempts().length,0);
+  // No status toggle. Saving the address on the already-confirmed row completes it.
+  const filled=f.change(f.row(4400),{adresse:'Complete test address'});await save(filled);await save(filled);assert.equal(f.attempts().length,1);
+  await save(f.change(f.row(4401),{prix:190})); // confirmed but incomplete before activation, explicitly completed now
+  await save(f.change(f.row(4402),{prix:195})); // a complete historical order stays untouched
+  await save(f.change(f.row(4403),{telephone:'0600000000'}),9012); // wrong actor
+  await save(f.change(f.row(4404),{prix:200})); // not published yet
+  const loser=f.change(f.row(4405),{adresse:'losing edit'});loser._f.adresse=loser._u=Date.now()-10000;await save(loser);
+  // Standard sync / restores never confer interactive intent, even with a new row.
+  await save(newRow(4410,'somiya',{statut:'Confirmé'}),9011,false);
+  assert.equal(f.row(4405).adresse,'');assert.equal(f.row(4404).tracking,'');assert.equal(f.row(4403).tracking,'');assert.equal(f.row(4402).tracking,'');
+  await save(newRow(4420,'somiya',{statut:'Confirmé'})); // new order placed already complete
+  assert.deepEqual(f.attempts().map(a=>[a.num,a.store,a.status,a.checkDuplicate]),['4400','4401','4420'].map(n=>[n,'Inove-shop-SM',0,1]));
+  for(const id of [4400,4401,4420]){assert.equal(f.row(id).tracking,'DEMO-NEW-'+id);assert.equal(f.row(id).livraison,'')}
+});
+
+test('upgrade preserves an established private config and reservation; conflict/missing state stops rather than switching ledgers',async t=>{
+  const f=await fixture(t,db=>db[orders].d.push(newRow(5100,'Nadia')), {restricted:false});
+  const {php}=f;php.mkdir(oldDir);
+  const revision='1234567890abcdef12345678',cfg={enabled:true,revision,apiToken:'fixture-not-a-real-key',keyHash:hash('fixture-not-a-real-key'),stores:{nadia:'Inove-shop-ND'},network:1};
+  php.writeFile(oldDir+'/config.json',JSON.stringify(cfg));php.writeFile(oldDir+'/num-5100.json',JSON.stringify({event:'prior',result:{state:'review',reason:'prior-attempt'}}));
+  assert.equal(await f.epoch(),revision);const o=f.change(f.row(5100),{statut:'Confirmé'});
+  await f.run(f.post([o],{5100:f.event(o,9010,revision)}));assert.equal(f.row(5100)._pvRoute.state,'review');assert.equal(f.attempts().length,0);
+  assert.equal(php.fileExists(localCfg),false);assert.equal((await f.operate('pause')).enabled,false);assert.equal(JSON.parse(php.readFileAsText(oldDir+'/config.json')).enabled,false);
+  php.writeFile(localCfg,'ambiguous-second-store');assert.equal((await f.page()).err,'private-config');php.unlink(localCfg);
+  php.unlink(oldDir+'/config.json');assert.equal((await f.page()).err,'private-config');php.unlink(oldDir+'/num-5100.json');
+  assert.equal((await f.operate('enable')).err,'state-missing');assert.equal(php.fileExists(localCfg),false);assert.deepEqual(f.attempts(),[]);
+});
+
+test('actual new order intake: single quick order and fresh Storeep inserts queue at commit; repeats, backfills and incomplete details never post blindly',async t=>{
+  const f=await fixture(t);const date=(await f.run()).headers['x-crm-date'][0];
+  const order=product=>({nom:'Fixture order',telephone:'0600000000',adresse:'Synthetic address',ville:'Rabat',produit:product,qte:1,prix:190,statut:'Confirmé',dateCreation:date});
+  const quick={action:'quick_order',agent:'Meryam',order:order('Intake Q')};
+  const sheet=rows=>({action:'sheet_orders',rows});
+  assert.equal((await f.run(sheet([order('Before enable')]))).json.added,1);await f.operate('enable');assert.deepEqual(f.attempts(),[]);
+  const q=await f.run(quick);assert.equal(q.json.ok,true);assert.equal((await f.run(quick)).httpStatusCode,409);
+  assert.equal(f.row(q.json.id).tracking,'DEMO-NEW-'+q.json.id);
+  const input=sheet([order('Fresh S'),{...order('Imported historical'),'dateCreation':'2020-01-01'},{...order('Pending S'),adresse:''},{...order('Unconfirmed S'),statut:'Appel-1'}]);
+  const s=await f.run(input);assert.equal(s.json.added,4);const [fresh,old,pending,unconfirmed]=s.json.results.map(x=>x.id);
+  assert.equal(f.row(fresh).agent,'Meryam');assert.equal(f.row(old)._pvRoute,undefined);assert.equal(f.row(unconfirmed)._pvRoute,undefined);
+  assert.equal(f.row(pending)._pvRoute.state,'waiting');assert.equal((await f.run(input)).json.dup,4);
+  const fixed=f.change(f.row(pending),{adresse:'Added later'});await f.run(f.post([fixed],{[pending]:f.event(fixed,9014,await f.epoch())}));
+  const nonNative=await f.run(sheet([order('Legacy URL-only')]),{'Content-Type':'application/json'},'/api.php?token=paraveda-preview-only');assert.equal(nonNative.json.added,1);
+  assert.deepEqual(f.attempts().map(a=>[a.num,a.store,a.status,a.checkDuplicate]),[q.json.id,fresh,pending].map(id=>[String(id),'Slim-Bio-MR',0,1]));
+});
+
+test('read-only application code: use the existing writable CRM data directory and keep its receipt after permissions change',async t=>{
+  const f=await fixture(t,db=>db[orders].d.push(newRow(5200,'Nadia')), {restricted:false});
+  const {php}=f, data='/crm-paraveda-data';php.mkdir(data);php.writeFile(data+'/crm_data.json',php.readFileAsText('/demo/crm_data.json'));
+  php.writeFile('/demo/.demo-attempts.json','[]'); // transport double can still update its pre-existing fixture
+  for(const [name,mode] of [['ro','0555'],['rw','0755']])php.writeFile('/demo/'+name+'.php',`<?php chmod(__DIR__,${mode});clearstatcache();echo json_encode(is_writable(__DIR__));`);
+  const perm=name=>php.run({scriptPath:'/demo/'+name+'.php'});
+  assert.equal((await perm('ro')).json,false);assert.equal((await f.operate('enable')).enabled,true);const epoch=await f.epoch();
+  assert.equal(php.fileExists(data+'/.pv-digylog-config.php'),true);assert.equal(php.fileExists(localCfg),false);
+  const o=f.change(f.row(5200),{statut:'Confirmé'});const delta=f.post([o],{5200:f.event(o,9010,epoch)});await f.run(delta);
+  assert.equal(JSON.parse(php.readFileAsText(data+'/crm_data.json'))[orders].d.find(x=>x.id===5200).tracking,'DEMO-NEW-5200');
+  assert.equal((await perm('rw')).json,true);assert.equal(await f.epoch(),epoch);await f.run(delta);await f.work();
+  assert.equal(f.attempts().length,1);assert.equal((await f.operate('pause')).enabled,false);assert.equal(php.fileExists(localCfg),false);
 });
