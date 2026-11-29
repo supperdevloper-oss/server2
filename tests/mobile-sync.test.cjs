@@ -20,13 +20,18 @@ const row = (id, fields = {}) => ({id, _u: t, nom: `Demo order ${id}`, dateCreat
 const wrap = d => ({t, d});
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const temp = mkdtempSync(path.join(tmpdir(), 'crm-test-'));
-let browser, html, badge, push;
+let browser, html, mobileHtml, badge, push;
 const unzip = (zip, ...args) => execFileSync('unzip', ['-p', zip, ...args], {maxBuffer: 5e6});
 
 before(async () => {
   const overlay = path.join(temp, 'overlay.zip');
   execFileSync('python3', [path.join(root, 'tools/build_mobile_update.py'), '--output', overlay]);
-  html = unzip(overlay, 'index.html');
+  mobileHtml = unzip(overlay, 'index.html');
+  const installed = path.join(temp, 'index.html'), tracking = path.join(temp, 'tracking.zip');
+  writeFileSync(installed, mobileHtml);
+  execFileSync('python3', [path.join(root, 'tools/build_tracking_update.py'), '--index', installed, '--output', tracking]);
+  assert.equal(execFileSync('unzip', ['-Z1', tracking], {encoding:'utf8'}), 'index.html\n');
+  html = unzip(tracking, 'index.html');
   badge = unzip(overlay, 'pv-cache-guard.js');
   push = unzip(path.join(root, 'public_html1.zip'), 'public_html/push.js');
   assert.equal(execFileSync('unzip', ['-Z1', overlay], {encoding:'utf8'}), 'index.html\npv-cache-guard.js\n');
@@ -34,7 +39,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); rmSync(temp, {recursive: true, force: true}); });
 
-async function site(test, {rows = [row(1)], desktop = false, seed = {}, quota = false, onRead, onWrite} = {}) {
+async function site(test, {rows = [row(1)], desktop = false, seed = {}, quota = false, onRead, onWrite, storesResponse} = {}) {
   const context = await browser.newContext({...(desktop ? {viewport:{width:1440,height:900}} : devices['Pixel 5']), serviceWorkers:'block', reducedMotion:'reduce'});
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
@@ -64,6 +69,7 @@ async function site(test, {rows = [row(1)], desktop = false, seed = {}, quota = 
       const result = onWrite && await onWrite(body,db);
       return route.fulfill(result || {json:{ok:true,t,noop:'same'}});
     }
+    if (url.searchParams.get('action') === 'boutique_names' && storesResponse) return route.fulfill(storesResponse);
     if (url.searchParams.has('action')) return route.fulfill({json:{ok:true,stores:{}}});
     const tag = req.headers()['if-none-match'];
     reads.push({tag, authenticated:!!req.headers()['x-sync-token']});
@@ -161,6 +167,104 @@ test('desktop admin keeps a saved custom period and sees server rows without the
   assert.equal(await page.evaluate(k=>JSON.parse(localStorage.getItem(k)).period,period),'custom');
 });
 
+test('COMONDES: Tracking replaces Boutique in place and both filter menus and search use the tracking field', async t => {
+  const {page,writes} = await site(t,{desktop:true, seed:{[session]:admin.id}, storesResponse:{status:503,body:''},
+    rows:[row(1,{tracking:'00-aB9'}),row(2),row(3,{statut:'Annulé',tracking:'cancelled-only'})]});
+  await visible(page,'Demo order 1');
+  const table=page.locator('.pv-cmd-table'), cells=table.locator('td[data-field="tracking"]');
+  const headings=await table.locator('th span.truncate').allTextContents();
+  const at=headings.indexOf('Suivie');
+  assert.deepEqual(headings.slice(at,at+3),['Suivie','Tracking','UPSEL']);
+  assert.ok(!headings.includes('Boutique'));
+  assert.equal(await cells.count(),2);
+  const code=cells.getByRole('button',{name:'00-aB9',exact:true});
+  const empty=cells.getByRole('button',{name:'Tracking',exact:true});
+  await code.waitFor(); await empty.waitFor();
+  assert.deepEqual(await code.evaluate(el=>[el.closest('td').previousElementSibling.dataset.field,el.closest('td').nextElementSibling.dataset.field]),['livraison','upsell']);
+  await page.context().grantPermissions(['clipboard-read','clipboard-write']);
+  await code.click(); await page.getByText('تم نسخ رقم التتبع',{exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),'00-aB9');
+  const search=page.getByPlaceholder('بحث...',{exact:true});
+  await search.fill('aB9'); await empty.waitFor({state:'detached'}); await code.waitFor();
+  await search.fill(''); await empty.waitFor();
+  await table.getByTitle('فلتر Tracking (بحال Google Sheets)').click();
+  await page.getByRole('checkbox',{name:/00-aB9/}).uncheck();
+  await page.getByRole('button',{name:'تم ✓',exact:true}).click();
+  assert.equal(await code.count(),0); assert.equal(await empty.count(),1);
+  await page.getByTitle('إيقاف كل الفلاتر والرجوع لكل الطلبيات').click();
+  await page.getByRole('button',{name:/Create Filter/}).click();
+  await page.getByRole('button',{name:/إضافة شرط/}).click();
+  await page.locator('select').filter({has:page.locator('option[value="tracking"]')}).selectOption('tracking');
+  await page.getByPlaceholder('اكتب القيمة...').fill('00-a');
+  await empty.waitFor({state:'detached'}); await code.waitFor();
+  // The other route sharing the renderer still has its old Boutique column.
+  await page.getByText('CMD Annuler',{exact:true}).click();
+  await visible(page,'Demo order 3');
+  await table.getByText('Boutique',{exact:true}).waitFor();
+  await table.getByText('Erreur de chargement',{exact:true}).waitFor();
+  assert.equal(await cells.count(),0);
+  assert.ok(!writes.some(req=>req.key===orders),'Copying and filtering must not edit orders');
+});
+
+test('phone admin: Tracking stays with its order when paging all 2,202 historical orders', async t => {
+  const code=id=>'T'+String(id).padStart(8,'0');
+  const rows=Array.from({length:2202},(_,i)=>row(i+1,{tracking:code(i+1)}));
+  const {page,writes}=await site(t,{rows,seed:{[session]:admin.id,pv_page_size:50}});
+  const cells=page.locator('.pv-cmd-table td[data-field="tracking"]');
+  await page.getByText('1 / 45',{exact:true}).waitFor(); assert.equal(await cells.count(),50);
+  await page.getByTitle('الصفحة الأخيرة',{exact:true}).click();
+  await page.getByText('45 / 45',{exact:true}).waitFor(); assert.equal(await cells.count(),2);
+  for(const cell of await cells.all()) {
+    const name=await cell.evaluate(el=>el.parentNode.querySelector('td[data-field="nom"] input').value);
+    const id=Number(name.replace('Demo order ',''));
+    assert.equal(await cell.locator('.pv-track-link').innerText(),code(id));
+  }
+  await page.getByPlaceholder('بحث...',{exact:true}).fill(code(1101));
+  await visible(page,'Demo order 1101'); assert.equal(await cells.count(),1);
+  assert.ok(!writes.some(req=>req.key===orders));
+});
+
+test('phone: a blank Tracking cell is editable; pencil, cancel and save touch only the chosen order and field', async t => {
+  // A published order already has its Waiting CMD exit date. Without it the
+  // original CRM's unrelated legacy migration adds audit fields on first edit.
+  const rows=[row(1,{tracking:'A-01',statut:'Confirmé',livraison:'Livrée',waitingExitedDate:oldDay}),row(2)];
+  const {page,writes}=await site(t,{seed:{[session]:admin.id},rows,onWrite(body,db){
+    if(body.key===orders) {
+      const changed=new Map(body.d.map(o=>[o.id,o]));
+      db[orders]=wrap(db[orders].d.map(o=>changed.get(o.id)??o));
+      return {json:{ok:true,t:Date.now()}};
+    }
+  }});
+  await visible(page,'Demo order 1');
+  const cell=id=>page.locator('tr[data-fill-idx]').filter({has:page.locator(`td[data-field="nom"] input[value="Demo order ${id}"]`)}).locator('td[data-field="tracking"]');
+  const filled=cell(1), blank=cell(2);
+  const editor=page.getByRole('textbox',{name:'Numéro de tracking'});
+  await filled.getByRole('button',{name:'Modifier le tracking'}).click();
+  assert.equal(await editor.inputValue(),'A-01');
+  await editor.fill('do-not-save'); await editor.press('Escape');
+  await filled.getByRole('button',{name:'A-01',exact:true}).waitFor();
+  assert.ok(!writes.some(req=>req.key===orders));
+  const save=async (key,id,code)=>{
+    const req=page.waitForRequest(r=>r.method()==='POST'&&r.postDataJSON()?.key===orders);
+    await editor.press(key);
+    const delta=(await req).postDataJSON();
+    assert.ok(delta.delta);assert.equal(delta.d.length,1);
+    const [o]=delta.d;assert.equal(o.id,id);assert.equal(o.tracking,code);
+    assert.deepEqual(Object.keys(o._f),['tracking']);
+    assert.equal(o.nom,`Demo order ${id}`);assert.equal(o.agent,agent.agent);
+    assert.equal(o.statut,rows[id-1].statut||'');assert.equal(o.livraison,rows[id-1].livraison||'');
+    assert.ok(!Object.hasOwn(o,'boutique'));
+  };
+  await blank.getByRole('button',{name:'Tracking',exact:true}).click();
+  await editor.fill(' 0007-b '); await save('Enter',2,'0007-b');
+  await blank.getByRole('button',{name:'0007-b',exact:true}).waitFor();
+  await filled.getByRole('button',{name:'Modifier le tracking'}).click();
+  await editor.fill('A-02'); await save('Tab',1,'A-02');
+  await page.reload(); await visible(page,'Demo order 2');
+  await filled.getByRole('button',{name:'A-02',exact:true}).waitFor();
+  await blank.getByRole('button',{name:'0007-b',exact:true}).waitFor();
+});
+
 test('offline warm start: protect the queued order; a truncated write ACK is not success; reconcile with new remote rows', async context => {
   const edit = row(1,{nom:'Unsynced fixture',_u:t+1,_f:{nom:t+1}});
   const delta = {key:orders,d:[edit],delta:1,t:t+1,ct:t+1,rs:0};
@@ -208,6 +312,6 @@ test('public ZIP runs offline, rejects the wrong file, and produces exactly the 
   await input.setInputFiles({name:'index.html',mimeType:'text/html',buffer:original});
   const [download]=await Promise.all([page.waitForEvent('download'),page.locator('#download').click()]);
   assert.equal(download.suggestedFilename(),'index.html');
-  assert.ok(readFileSync(await download.path()).equals(html),'Offline output must equal the checked Python build');
+  assert.ok(readFileSync(await download.path()).equals(mobileHtml),'Original mobile installer still produces the mobile-only build');
   assert.deepEqual(network,[]);
 });

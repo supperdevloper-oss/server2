@@ -11,6 +11,7 @@ from zipfile import ZipFile
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'tools'))
 from build_mobile_update import ROOT, fix_index, js, replace_exact, replace_section
+from build_tracking_update import add_tracking
 
 KEY = 'paraveda-preview-only'
 
@@ -23,7 +24,7 @@ def sub_once(pattern, replacement, text):
 
 
 def preview_index(text):
-    text = fix_index(text)
+    text = add_tracking(fix_index(text))
     text = sub_once(r'\bRd="[a-f0-9]+"', 'Rd="' + KEY + '"', text)
     text = replace_section(text, ',k4=[', ',ug=ee.createContext(null)', ',k4=[]')
     text = replace_section(text, ',vp=[', ',dg=ee.createContext(null)', ',vp=[]')

@@ -7,3 +7,4 @@ __pycache__/
 /playwright-report/
 # Private, ready-to-upload local build retains the owner's deployment settings.
 /crm-mobile-update.zip
+/crm-tracking-update.zip

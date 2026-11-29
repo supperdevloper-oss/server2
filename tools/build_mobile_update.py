@@ -107,6 +107,10 @@ def build(archive, output, index=None):
     with ZipFile(archive) as src:
         html = index.read_text(encoding='utf-8') if index else src.read('public_html/index.html').decode()
         files = {'index.html': fix_index(html), 'pv-cache-guard.js': js('pv-cache-guard.js')}
+    write_overlay(output, files)
+
+
+def write_overlay(output, files):
     with ZipFile(output, 'w') as out:
         for name, text in files.items():
             entry = ZipInfo(name, (2026, 11, 29, 0, 0, 0))  # reproducible release date

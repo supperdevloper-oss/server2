@@ -15,6 +15,19 @@ function openCRM(){
   const here=new URL(location.href);here.searchParams.set('role',role);
   if($('slow').checked)here.searchParams.set('slow','1');else here.searchParams.delete('slow');history.replaceState(null,'',here);
 }
+// An optional demo link can reveal the changed column even on a narrow phone.
+// This is in the preview wrapper only, not in the uploadable CRM.
+if(args.get('column')==='tracking')$('crm').addEventListener('load',()=>{
+  const doc=$('crm').contentDocument;
+  if(role!=='admin'||!doc?.body)return;
+  const reveal=()=>{
+    const cell=doc.querySelector('.pv-cmd-table td[data-field="tracking"]');
+    if(cell){observer.disconnect();cell.scrollIntoView({block:'nearest',inline:'center'})}
+  };
+  const observer=new MutationObserver(reveal);
+  observer.observe(doc.body,{childList:true,subtree:true});reveal();
+  setTimeout(()=>observer.disconnect(),15000);
+});
 for(const key of ['admin','agent'])$(key).onclick=()=>{if(role!==key){role=key;openCRM()}};
 $('size').onclick=()=>{$('size').setAttribute('aria-pressed',String(document.body.classList.toggle('narrow')))};
 $('slow').onchange=openCRM;openCRM();

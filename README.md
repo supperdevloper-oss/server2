@@ -1,10 +1,19 @@
-# Paraveda CRM — إصلاح الطلبيات فالتليفون
+# Paraveda CRM — Tracking فبلاصة Boutique
 
-**[تحميل الملف النهائي الجاهز للرفع](downloads/Paraveda-CRM-FINAL.zip?raw=true)** — فيه `index.html` المصحّح و`pv-cache-guard.js` فقط. فكّ الضغط بـ7-Zip أو WinRAR باستعمال كود فكّ الضغط اللي تسلّمتي فالخاص، وتبع خطوات الرفع لتحت. ما محتاجش `START.html`. هاد التحديث للـCRM اللي فـ `public_html/` الخارجي؛ ماشي تركيب جديد وماشي استرجاع باكاب.
+**[تحميل تحديث Tracking الجاهز للرفع](downloads/Paraveda-CRM-Tracking.zip?raw=true)** — هاد التحديث للي ركّب إصلاح التليفون. فيه **`index.html` بوحدو**.
+
+1. فكّ الضغط بـ7-Zip أو WinRAR بالكود اللي توصّلتي به فالخاص. احتافظ بنسخة من `index.html` الحالي خارج المجلد العمومي.
+2. عوّض غير `index.html` فالمجلد اللي فيه `api.php` ديال الـCRM الخدّام، ومن بعد عاود حمّل الصفحة. خلّي `pv-cache-guard.js` وباقي الملفات كيف ما هما؛ ما ترفع لا ZIP لا باكاب.
+
+فـ **ADMIN → COMONDES**، بين **Suivie** و**UPSEL**، كيبان رقم التتبع المسجّل فالطلبية بالأزرق. كليكي عليه للنسخ، أو على القلم للتعديل. إلا ما كاينش رقم كتبان «Tracking» بالرمادي. البحث والفلتر ديال العمود كيستعملو رقم التتبع؛ ما كاين لا جلب من شركة الشحن لا تغيير أوتوماتيكي للحالة. `CMD Annuler`، `Waiting CMD` والتصدير بقاو كيف ما كانو. للتراجع رجّع غير `index.html` اللي حتافظتي به.
+
+### الإصلاح السابق: الطلبيات فالتليفون (بلا تحديث Tracking)
+
+**[تحميل الإصلاح السابق ديال التليفون](downloads/Paraveda-CRM-FINAL.zip?raw=true)** — فيه `index.html` المصحّح و`pv-cache-guard.js` فقط. فكّ الضغط بـ7-Zip أو WinRAR باستعمال كود فكّ الضغط اللي تسلّمتي فالخاص، وتبع خطوات الرفع لتحت. ما محتاجش `START.html`. هاد التحديث للـCRM اللي فـ `public_html/` الخارجي؛ ماشي تركيب جديد وماشي استرجاع باكاب.
 
 **[أداة بديلة لتصحيح نسخة محلية](downloads/paraveda-mobile-fix.zip?raw=true)**: هاد التحميل فيه `START.html` و`pv-cache-guard.js` فقط، ما فيه لا نسخة الواجهة ديال الزبون لا إعدادات الربط ديالو. فكّو فالحاسوب، حلّ `START.html`، اختار نسخة `index.html` الحالية من الهوست، ومن بعد اضغط «حمّل index.html المصلّح». الأداة كتخدم **بلا إنترنت** وما كتبدّلش الأصل. إلا كانت النسخة مختلفة كترفضها بدل ما تخرّج ملف ناقص.
 
-### التركيب على الهوست الجديد
+### تركيب إصلاح التليفون لأول مرة
 
 1. احتافظ بنسخة خاصة من `index.html` و`pv-cache-guard.js` الحاليين خارج المجلد العمومي. تأكد أن التعديلات المعلّقة فالأجهزة تسجلات قبل ما تسد الصفحات.
 2. ارفع غير `index.html` المصلّح و`pv-cache-guard.js` اللي جا معاه (ما ترفعش `START.html`) للبلاصة اللي فيها `api.php` اللي خدام من الحاسوب. مثلاً `public_html/`، **ماشي** `public_html/public_html/`. عوّض الملفين فقط. لا داعي لتغيير PHP ولا الصلاحيات ولا `crm_data.json` ولا `../crm-paraveda-data/` ولا الـjournal ولا المفاتيح.
@@ -36,8 +45,11 @@ npm start --prefix preview
 
 The original repository contains a hosting ZIP, not a frontend source tree. `tools/build_mobile_update.py` reads **only the outer app HTML** and applies checked edits to the bundled module, using the readable code in `mobile-fix/`. It creates an overlay containing only `index.html` and `pv-cache-guard.js`; it never extracts or writes CRM state. If the live HTML has deployment-specific settings, pass `--index /private/path/to/live-index.html` to build from that copy. Unknown code anchors fail the build rather than patching the wrong bundle.
 
+`tools/build_tracking_update.py` applies a second checked edit to that mobile-fixed HTML and emits **only `index.html`**. Alternatively pass `--index /private/path/to/mobile-fixed-index.html` to keep per-site settings. It does not rewrite the mobile installer or the earlier release. Both deployment ZIPs are private builds: encrypt the uploadable HTML before any public distribution, and keep the extraction code out of Git.
+
 ```sh
-python3 tools/build_mobile_update.py       # private local deployment ZIP; never publish it
+python3 tools/build_tracking_update.py     # private local Tracking overlay; never publish it
+python3 tools/build_mobile_update.py       # private local mobile-only overlay; never publish it
 python3 tools/build_public_download.py    # reproducible public offline installer
 npm ci --prefix tests
 # Install a test browser if needed, or set CHROMIUM_PATH to an existing Chromium executable.
@@ -45,4 +57,4 @@ npm ci --prefix tests
 npm test --prefix tests
 ```
 
-Tests run the distributed frontend in Chromium at a synthetic HTTPS host/subpath, with all network calls intercepted and fictitious users/orders. They exercise a slow multi-MB cold load, login and editing, mobile admin and agent visibility, historical/saved periods, a genuinely empty store, API/JSON/304 recovery, limited phone storage, offline outbox replay and desktop rendering. They also run the published installer from disk with networking disabled and compare its output byte-for-byte with a fresh private build. No production endpoint, customer data, or host access is needed.
+Tests run the distributed frontend in Chromium at a synthetic HTTPS host/subpath, with all network calls intercepted and fictitious users/orders. They exercise a slow multi-MB cold load, login and editing, mobile admin and agent visibility, historical/saved periods, a genuinely empty store, API/JSON/304 recovery, limited phone storage, offline outbox replay and desktop rendering. They verify Tracking placement, both filter menus, search, copy, add/edit/cancel on mobile, and that the separate cancelled view still shows Boutique. They also run the original mobile installer from disk with networking disabled and compare its output byte-for-byte with a fresh mobile-only build. No production endpoint, customer data, or host access is needed.

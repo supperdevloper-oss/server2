@@ -10,7 +10,7 @@ export function makeFixtures(accounts) {
     return {id,idCmd:`DEMO-${id}`,nom:`Client Démo ${String(i+1).padStart(2,'0')}`,
       agent:agents[i<28?0:1],produit,prix,qte:1,ville:cities[i%3],adresse:'عنوان تجريبي فقط',
       telephone:'',originLead:['Facebook','Appel','TikTok'][i%3],statut:confirmed?'Confirmé':'Appel-1',
-      livraison:!confirmed?'':['Livrée','Expédier vers','Retour',''][i%4],tracking:`DEMO-${id}`,
+      livraison:!confirmed?'':['Livrée','Expédier vers','Retour',''][i%4],tracking:confirmed&&i%4!==3?`DEMO-${id}`:'',
       dateCreation,dateConfirmation:confirmed?dateCreation:'',_u:now-i,commission:20};
   });
   const data={paraveda_users_v1:accounts, paraveda_orders_v5:rows,paraveda_agent_names_v1:agents,
