@@ -20,3 +20,21 @@ export function makeFixtures(accounts) {
     paraveda_returns_v1:[],paraveda_return_audit_v1:[],custom_sheets_v1:{},'sheet_pièce':[]};
   return Object.fromEntries(Object.entries(data).map(([key,d])=>[key,{t:now,d}]));
 }
+
+// Transport fixtures only: the demo still goes through the real PHP auth,
+// order lookup, history parser and projection. No network or carrier account.
+export function demoCarrier(rows) {
+  const routes={};
+  for(const row of rows.filter(o=>o.tracking)) {
+    const tracking=row.tracking, [status,hub]=row.id%3===0 ? ['Retournée','Hub Rabat'] :
+      row.id%3===1 ? ['En cours de livraison','Hub Tanger'] : ['Livrée','Hub Casablanca'];
+    const date=n=>new Date(Date.now()-n*864e5).toISOString().slice(0,10);
+    routes[`/order/${tracking}/infos`]=[200,{traking:tracking,status,updatedAt:date(0)}];
+    routes[`/historics?trackings=${tracking}`]=[200,{[tracking]:[
+      {type:'Changement Status','new value':'Reçu',date:date(2),location:'Hub Démo'},
+      {type:'Changement Status','new value':'En transit',date:date(1),location:hub},
+      {type:'Changement Status','new value':status,date:date(0),location:hub}
+    ]}];
+  }
+  return routes;
+}

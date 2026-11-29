@@ -1,4 +1,17 @@
-# Paraveda CRM — Tracking فبلاصة Boutique
+# Paraveda CRM — سطاطي الطلبية من Digylog
+
+**[تحميل التحديث الجاهز: Suivi Digylog](downloads/Paraveda-CRM-Suivi-Digylog.zip?raw=true)** — للنسخة اللي فيها إصلاح الهاتف وعمود Tracking. فكّ الضغط بـ7-Zip أو WinRAR بالكود اللي توصّلتي به فالخاص.
+
+1. احتافظ فالحاسوب بنسخة من `api.php` و`index.html` الحاليين ديال المجلد الخدّام. رفع غير **`api.php` ومن بعد `index.html`** من التحديث لنفس المجلد. ما تبدّلش `pv-cache-guard.js`، `crm_data.json` ولا إعدادات Digylog، وما ترفعش الـZIP للموقع. للتراجع رجّع غير الملفين اللي حتافظتي بهم.
+2. عاود حمّل الصفحة ودخل لـ **ADMIN → COMONDES**. كليكي على **رقم Tracking بالأزرق**: كيبان آخر سطاطي من Digylog، آخر مركز مذكور، وتاريخ المراحل اللي رجّعها الناقل. علامة النسخ والقلم بقاو مستقلّين. النافذة للقراءة فقط؛ لا كتبعث طلبية لا كتبدّل الحالة فـCRM. إلا فشل جلب السجل كتقولها بصراحة بلا ما تخمّن فين وصل الطرد.
+
+**واش خاص API جديدة؟** لا: فالباكاب كاين مسار القراءة، ولكن `api.php` كان كيوقف حتى طلب قراءة السطاطي. فهاد التحديث غير `digylog_order_status` هو اللي مسموح من بين طلبات Digylog. الاختبار ديال المفتاح الحالي خاصّو يتدار من الهوست ديالك بكليك على طلبية برقم مسجّل. المعاينة كتستعمل أجوبة تجريبية فقط.
+
+- **مفتاح ناقص:** تأكّد من إعداد `token` ديال حساب البائع فـ`digylog_cfg.json` المحمي فالهوست، أو من متغيّر PHP `DIGYLOG_API_TOKEN` (إلا كانت فيه قيمة كياخد الأولوية). ما تحطش المفتاح فالواجهة، فـGit ولا فالشات.
+- **Digylog 401/403:** راجع مفتاح API وصلاحية قراءة الطلبيات ديال الحساب. **404:** راجع الرقم والحساب، ماشي دليل على أن المفتاح سالا. **429:** تسنّى وعاود جرّب. إلا الرسالة كتقول `cURL`، طلب من الهوست يفعّل إضافة PHP cURL واتصال HTTPS الصادر نحو Digylog.
+- **أمان:** الباكاب الأصلي تشارك فمستودع عمومي وكان فيه إعدادات حقيقية. لغِ وبدّل أي مفاتيح أو جلسات Digylog ما زالوا نفسهم، قيّد الوصول للـCRM، وجدّد أسرار الربط المتأثرة فالملفات المتطابقة ديال الهوست. ما ترجعش المفاتيح من الباكاب. التحديث ما فيه حتى ملف إعداد ديال الناقل.
+
+### الإصلاح السابق: Tracking فبلاصة Boutique (بلا سطاطي Digylog)
 
 **[تحميل تحديث Tracking الجاهز للرفع](downloads/Paraveda-CRM-Tracking.zip?raw=true)** — هاد التحديث للي ركّب إصلاح التليفون. فيه **`index.html` بوحدو**.
 
@@ -45,9 +58,12 @@ npm start --prefix preview
 
 The original repository contains a hosting ZIP, not a frontend source tree. `tools/build_mobile_update.py` reads **only the outer app HTML** and applies checked edits to the bundled module, using the readable code in `mobile-fix/`. It creates an overlay containing only `index.html` and `pv-cache-guard.js`; it never extracts or writes CRM state. If the live HTML has deployment-specific settings, pass `--index /private/path/to/live-index.html` to build from that copy. Unknown code anchors fail the build rather than patching the wrong bundle.
 
-`tools/build_tracking_update.py` applies a second checked edit to that mobile-fixed HTML and emits **only `index.html`**. Alternatively pass `--index /private/path/to/mobile-fixed-index.html` to keep per-site settings. It does not rewrite the mobile installer or the earlier release. Both deployment ZIPs are private builds: encrypt the uploadable HTML before any public distribution, and keep the extraction code out of Git.
+`tools/build_tracking_update.py` applies a second checked edit to that mobile-fixed HTML and emits **only `index.html`**. Alternatively pass `--index /private/path/to/mobile-fixed-index.html` to keep per-site settings. It does not rewrite the mobile installer or the earlier release. All deployment ZIPs are private builds: encrypt the uploadable files before any public distribution, and keep the extraction code out of Git.
+
+`tools/build_digylog_view.py` builds on that exact Tracking release plus the **outer** PHP API. For a site with custom settings use `--index /private/path/to/tracking-index.html --api /private/path/to/api.php` (the CRM sync keys must match). The upstream transport uses the official Seller API base already in `api.php`: `GET /order/{tracking}/infos` and `GET /historics?trackings={tracking}`. It needs the seller API key on the host, not a browser dashboard session or a client-supplied bearer. The action requires the normal CRM header and a unique saved, non-deleted, non-draft order/tracking match. It returns only status, dates and hubs, not the raw carrier response, customer contact details or product refs. No heartbeat, batch job, webhook or write action is enabled. Only an on-host request can establish that the live key is valid. The preview replaces **only** the carrier transport with local fixture responses in the isolated PHP filesystem.
 
 ```sh
+python3 tools/build_digylog_view.py        # private index.html + api.php; never publish it unencrypted
 python3 tools/build_tracking_update.py     # private local Tracking overlay; never publish it
 python3 tools/build_mobile_update.py       # private local mobile-only overlay; never publish it
 python3 tools/build_public_download.py    # reproducible public offline installer

@@ -12,6 +12,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'tools'))
 from build_mobile_update import ROOT, fix_index, js, replace_exact, replace_section
 from build_tracking_update import add_tracking
+from build_digylog_view import view_api, view_index
 
 KEY = 'paraveda-preview-only'
 
@@ -24,7 +25,7 @@ def sub_once(pattern, replacement, text):
 
 
 def preview_index(text):
-    text = add_tracking(fix_index(text))
+    text = view_index(add_tracking(fix_index(text)))
     text = sub_once(r'\bRd="[a-f0-9]+"', 'Rd="' + KEY + '"', text)
     text = replace_section(text, ',k4=[', ',ug=ee.createContext(null)', ',k4=[]')
     text = replace_section(text, ',vp=[', ',dg=ee.createContext(null)', ',vp=[]')
@@ -59,6 +60,14 @@ def main():
     with ZipFile(ROOT / 'public_html1.zip') as z:
         read = lambda name: z.read('public_html/' + name)
         api = sub_once(r"\$SECRET\s*=\s*'[^']*';", "$SECRET = '" + KEY + "';", read('api.php').decode())
+        # Replace only the outbound HTTP transport in this isolated demo. The
+        # private fixture file below exists solely inside the volatile WASM FS.
+        api = replace_section(view_api(api), 'function pv_view_get($path, $token) {', 'function pv_view_issue($response)', '''function pv_view_get($path, $token) {
+  $routes = json_decode(file_get_contents(__DIR__ . '/.demo-carrier.json'), true);
+  $r = $routes[$path] ?? array(404, null);
+  return array($r[0], json_encode($r[1]), $r[2] ?? '');
+}
+''')
         assets = {name:read(name) for name in [
             'manifest.json','pv-icon-180.png','pv-icon-192.png','pv-icon-512.png',
             'pv-dark-pages.css','pv-dark-pages-sync.js','zxing-cpp-reader.min.js','zxing_reader.wasm'

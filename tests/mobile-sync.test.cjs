@@ -31,7 +31,11 @@ before(async () => {
   writeFileSync(installed, mobileHtml);
   execFileSync('python3', [path.join(root, 'tools/build_tracking_update.py'), '--index', installed, '--output', tracking]);
   assert.equal(execFileSync('unzip', ['-Z1', tracking], {encoding:'utf8'}), 'index.html\n');
-  html = unzip(tracking, 'index.html');
+  writeFileSync(installed, unzip(tracking, 'index.html'));
+  const viewer=path.join(temp,'digylog.zip');
+  execFileSync('python3',[path.join(root,'tools/build_digylog_view.py'),'--index',installed,'--output',viewer]);
+  assert.equal(execFileSync('unzip',['-Z1',viewer],{encoding:'utf8'}),'index.html\napi.php\n');
+  html = unzip(viewer, 'index.html');
   badge = unzip(overlay, 'pv-cache-guard.js');
   push = unzip(path.join(root, 'public_html1.zip'), 'public_html/push.js');
   assert.equal(execFileSync('unzip', ['-Z1', overlay], {encoding:'utf8'}), 'index.html\npv-cache-guard.js\n');
@@ -182,7 +186,9 @@ test('COMONDES: Tracking replaces Boutique in place and both filter menus and se
   await code.waitFor(); await empty.waitFor();
   assert.deepEqual(await code.evaluate(el=>[el.closest('td').previousElementSibling.dataset.field,el.closest('td').nextElementSibling.dataset.field]),['livraison','upsell']);
   await page.context().grantPermissions(['clipboard-read','clipboard-write']);
-  await code.click(); await page.getByText('تم نسخ رقم التتبع',{exact:true}).waitFor();
+  await cells.getByRole('button',{name:'Copier le tracking',exact:true}).click();
+  await page.getByText('تم نسخ رقم التتبع',{exact:true}).waitFor();
+  assert.ok(!writes.some(req=>req.action==='digylog_order_status'),'Copy must not contact the carrier');
   assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),'00-aB9');
   const search=page.getByPlaceholder('بحث...',{exact:true});
   await search.fill('aB9'); await empty.waitFor({state:'detached'}); await code.waitFor();
@@ -222,6 +228,51 @@ test('phone admin: Tracking stays with its order when paging all 2,202 historica
   await page.getByPlaceholder('بحث...',{exact:true}).fill(code(1101));
   await visible(page,'Demo order 1101'); assert.equal(await cells.count(),1);
   assert.ok(!writes.some(req=>req.key===orders));
+});
+
+test('phone: click opens only the selected parcel, handles late responses and refreshes without changing CRM', async t=>{
+  const action='digylog_order_status', calls=[]; let release;
+  const gate=new Promise(resolve=>{release=resolve});
+  const {page,writes,db}=await site(t,{seed:{[session]:admin.id},rows:[row(1,{tracking:'A-01'}),row(2,{tracking:'A-02',livraison:'Expédier vers'})],
+    async onWrite(body){
+      if(body.action!==action)return;
+      calls.push(body);const n=calls.length;
+      if(n===1)await gate;
+      const status=n===1?'Reportée':n===2?'En cours de livraison':'Retournée';
+      return {json:{ok:true,order:{tracking:body.tracking,status,source:'infos',updatedAt:day,location:'Hub Démo',history:[
+        {status,date:day,location:'Hub Démo'},{status:'Reçu',date:oldDay,location:'Hub A'}],historyIssue:''}}};
+    }});
+  await visible(page,'Demo order 2'); const snapshot=structuredClone(db[orders]); assert.equal(calls.length,0);
+  const table=page.locator('.pv-cmd-table'), dialog=page.getByRole('dialog');
+  const req=page.waitForRequest(r=>r.method()==='POST'&&r.postDataJSON()?.action===action);
+  try {
+    await table.getByRole('button',{name:'A-01',exact:true}).click(); await dialog.getByRole('status').waitFor();
+    assert.ok((await req).headers()['x-sync-token']);
+    await dialog.getByRole('button',{name:'Fermer le suivi'}).click();
+    await table.getByRole('button',{name:'A-02',exact:true}).click();
+    await dialog.getByText('En cours de livraison',{exact:true}).first().waitFor();
+  } finally { release(); }
+  assert.equal(await dialog.getByRole('heading',{level:2}).textContent(),'A-02');
+  assert.equal(await dialog.getByRole('listitem').count(),2);
+  await dialog.getByRole('button',{name:'تحديث التتبّع'}).click();
+  await dialog.getByText('Retournée',{exact:true}).first().waitFor();
+  assert.equal(await dialog.getByText('Reportée',{exact:true}).count(),0);
+  await page.keyboard.press('Escape');await dialog.waitFor({state:'detached'});
+  assert.deepEqual(calls,[{action,orderId:1,tracking:'A-01'},{action,orderId:2,tracking:'A-02'},{action,orderId:2,tracking:'A-02'}]);
+  assert.deepEqual(db[orders],snapshot);assert.ok(!writes.some(r=>r.key===orders));
+});
+
+test('old backend, carrier auth, and partial history have different messages (never fall back to CRM status)',async t=>{
+  const replies=[{json:{ok:true,skipped:'digylog-disconnected'}},{status:502,json:{ok:false,err:'carrier-auth'}},
+    {json:{ok:true,order:{tracking:'A-03',status:'Injoignable',history:[],historyIssue:'carrier-busy'}}}];
+  const {page,writes}=await site(t,{desktop:true,rows:[row(3,{tracking:'A-03',livraison:'Livrée'})],seed:{[session]:admin.id},
+    onWrite:r=>r.action==='digylog_order_status'?replies.shift():null});
+  await page.locator('.pv-cmd-table').getByRole('button',{name:'A-03',exact:true}).click();
+  const dlg=page.getByRole('dialog'), retry=dlg.getByRole('button',{name:'تحديث التتبّع'});
+  await dlg.getByText(/نسخة api.php/).waitFor();await retry.click();
+  await dlg.getByText(/401\/403/).waitFor();assert.equal(await dlg.getByText('Livrée',{exact:true}).count(),0);
+  await retry.click(); await dlg.getByText('Injoignable',{exact:true}).waitFor();await dlg.getByText(/429/).waitFor();
+  assert.ok(!writes.some(r=>r.key===orders));
 });
 
 test('phone: a blank Tracking cell is editable; pencil, cancel and save touch only the chosen order and field', async t => {

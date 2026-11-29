@@ -3,7 +3,7 @@ import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {getPHPLoaderModule} from '@php-wasm/node-8-3';
 import {PHP, loadPHPRuntime, setPhpIniEntries} from '@php-wasm/universal';
-import {makeFixtures} from './fixtures.mjs';
+import {makeFixtures, demoCarrier} from './fixtures.mjs';
 
 const here=fileURLToPath(new URL('.',import.meta.url));
 export async function createDemo() {
@@ -17,8 +17,10 @@ export async function createDemo() {
   await setPhpIniEntries(php,{allow_url_fopen:'0',allow_url_include:'0',disable_functions:'curl_exec,curl_multi_exec,fsockopen,pfsockopen,stream_socket_client,proc_open,popen,exec,shell_exec,system,passthru'});
   php.mkdir('/demo');php.writeFile('/demo/api.php',api);
   const accounts=JSON.parse(readFileSync(here+'accounts.json','utf8'));
-  php.writeFile('/demo/crm_data.json',JSON.stringify(makeFixtures(accounts)));
-  php.writeFile('/demo/digylog_cfg.json',JSON.stringify({stores:{[accounts[1].agent]:'Atelier A','Atelier Démo B':'Atelier B'}}));
+  const fixtures=makeFixtures(accounts);
+  php.writeFile('/demo/crm_data.json',JSON.stringify(fixtures));
+  php.writeFile('/demo/.demo-carrier.json',JSON.stringify(demoCarrier(fixtures.paraveda_orders_v5.d)));
+  php.writeFile('/demo/digylog_cfg.json',JSON.stringify({token:'fixture-not-a-real-key',stores:{[accounts[1].agent]:'Atelier A','Atelier Démo B':'Atelier B'}}));
   // Fixtures already use current pricing. Do not run historical price migrations on them.
   for(const n of ['.city-price-cut-20261028.done','.commission-cut-20261028.done'])php.writeFile('/demo/'+n,'demo');
   return {files,php};

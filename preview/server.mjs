@@ -6,7 +6,7 @@ import {createDemo} from './runtime.mjs';
 const {files,php}=await createDemo();
 const mime={'.html':'text/html; charset=utf-8','.js':'application/javascript; charset=utf-8','.json':'application/json',
   '.css':'text/css','.wasm':'application/wasm','.png':'image/png'};
-const actions=new Set(['ping','add_agent','remove_agent','quick_order','returns_list','returns_scan','returns_control','returns_restock']);
+const actions=new Set(['ping','add_agent','remove_agent','quick_order','returns_list','returns_scan','returns_control','returns_restock','digylog_order_status']);
 const sendError=(res,status,msg)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify({ok:false,err:msg}))};
 let inFlight=0;
 const server=createServer(async (req,res)=>{
