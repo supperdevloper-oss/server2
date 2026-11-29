@@ -3,7 +3,7 @@ import {extname} from 'node:path';
 import {setTimeout as wait} from 'node:timers/promises';
 import {createDemo} from './runtime.mjs';
 
-const {files,php}=await createDemo();
+const {files,php}=await createDemo({showcase:true});
 const mime={'.html':'text/html; charset=utf-8','.js':'application/javascript; charset=utf-8','.json':'application/json',
   '.css':'text/css','.wasm':'application/wasm','.png':'image/png'};
 const actions=new Set(['ping','add_agent','remove_agent','quick_order','returns_list','returns_scan','returns_control','returns_restock','digylog_order_status','digylog_route_settings','digylog_route_work']);

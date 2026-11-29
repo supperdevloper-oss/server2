@@ -35,8 +35,8 @@ def route_index(html):
 
 
 def route_intakes(api):
-    # These two actions append new server-minted orders directly (not through
-    # the browser delta). Keep their existing dedup, agent assignment and ACKs.
+    # Server-minted IDs go through the same saved-state rule. Keep the intake's
+    # own deduplication, assignment and notifications.
     for name in ('crm_sheet_orders', 'crm_quick_order'):
         start = f'function {name}($b) {{'
         if api.count(start) != 1:
@@ -47,9 +47,9 @@ def route_intakes(api):
                     "if (!$fh || !@flock($fh,LOCK_EX)) crm_out(['ok'=>false,'err'=>'order-lock'],503);")
         if name == 'crm_sheet_orders':
             out = patch(out, '  $addedBy = array();', '  $pvCtx=pv_route_intake_context($data); $pvJobs=0;\n  $addedBy = array();')
-            out = patch(out, '    $cur[] = $o;', '    $pvJobs+=pv_route_intake($o,$pvCtx,true);\n    $cur[] = $o;')
+            out = patch(out, '    $cur[] = $o;', '    $pvJobs+=pv_route_intake($o,$pvCtx);\n    $cur[] = $o;')
         else:
-            out = patch(out, '  $cur[] = $o;', '  $pvJobs=pv_route_intake($o,pv_route_intake_context($data),false);\n  $cur[] = $o;')
+            out = patch(out, '  $cur[] = $o;', '  $pvJobs=pv_route_intake($o,pv_route_intake_context($data));\n  $cur[] = $o;')
         check = "  if (!$ok) crm_out(array('ok'=>false, 'err'=>'write-failed'), 500);"
         api = patch(api, part, patch(out, check, check + '\n  pv_route_after_commit($pvJobs);'))
     return api
@@ -63,7 +63,7 @@ def route_api(api, owner_code):
     # browser's credentials, the owner verifier, or any secret from the old dump.
     seal_key = hmac.digest(owner_code.encode(), b'paraveda/route-storage/v2', 'sha256').hex()
     storage = patch((SRC / 'storage.php').read_text(), '__PV_SEAL_KEY__', seal_key)
-    fragments = '\n'.join(f.removeprefix('<?php\n') for f in [storage, settings, (SRC / 'confirmations.php').read_text()])
+    fragments = '\n'.join(f.removeprefix('<?php\n') for f in [storage, (SRC / 'eligibility.php').read_text(), settings, (SRC / 'confirmations.php').read_text()])
     api = replace_section(api, 'function pv_view_token() {', 'function pv_view_get($path, $token)',
                           fragments + '\nfunction pv_view_token() { return pv_route_token(pv_route_cfg()); }\n\n')
     api = patch(api, '// Only the authenticated read-only status viewer is enabled for Digylog.', '''// New owner settings and committed confirmation jobs only. Legacy bulk/cron/hook paths stay off.
@@ -84,6 +84,18 @@ def route_api(api, owner_code):
     api = patch(api, 'if ($prevJson === $newJson) {', 'if ($prevJson === $newJson && !($IS_DELTA && pv_route_finishing($b,$__byId))) {')
     api = patch(api, '  $pushBy = ($k', "  $pvJobs = ($k === 'paraveda_orders_v5' && is_array($d)) ? pv_route_capture($d,$__storedO ?? array(),$data,$b) : 0;\n  $pushBy = ($k")
     api = patch(api, '  crm_audit("write | $k | t=$effT', '  pv_route_after_commit($pvJobs);\n  crm_audit("write | $k | t=$effT')
+    # Optional unattended tick for an idle site. Strictly local CLI — never a
+    # URL with a key, self-HTTP loop, detached daemon or re-enabled legacy sender.
+    entry = "$m = $_SERVER['REQUEST_METHOD'] ?? 'GET';"
+    api = patch(api, entry, '''if (PHP_SAPI==='cli' && ($argv[1] ?? '')==='--digylog-work') {
+  $_SERVER['DOCUMENT_ROOT']=$argv[2] ?? __DIR__;
+  $end=microtime(true)+45; $n=0;
+  while ($n<32 && microtime(true)<$end) {
+    $r=pv_route_work(); if (empty($r['ok'])) exit(1); if (empty($r['worked'])) break; ++$n;
+  }
+  echo "Digylog jobs processed: ".$n.PHP_EOL; exit(0);
+}
+''' + entry)
     return route_intakes(api)
 
 

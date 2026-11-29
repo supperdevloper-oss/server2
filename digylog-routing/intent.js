@@ -1,6 +1,6 @@
-// An intent is not a row property: imports, restores, snapshot merges and a
-// device's first full delta cannot manufacture a new confirmation. The exact
-// event accompanies the CRM's existing durable delta/outbox, including offline.
+// The server decides eligibility from the owner's saved CRM, even for rows
+// that predate activation. These optional field hints protect text entry and
+// stale/foreign edits; no per-order send or fresh confirmation is required.
 const pvRouteMemory = new Map();
 const pvRoutePrefix = 'pv_digylog_intent_v1_';
 const pvRouteKey = id => pvRoutePrefix + id;
@@ -35,7 +35,7 @@ for (const type of ['change','focusout']) document.addEventListener(type, ev => 
 document.addEventListener('keyup', ev => {
   if (ev.key === 'Enter' && !ev.isComposing && ev.target?.tagName === 'INPUT') pvRouteFinishField(ev.target);
 }, true);
-let pvRouteEpoch = 'off', pvRoutePending = false, pvRouteDraining = false;
+let pvRouteEpoch = 'off', pvRoutePending = false, pvRouteDraining = false, pvRouteNextCheck = 0;
 try {
   pvRouteEpoch = localStorage.getItem('pv_digylog_epoch_v1') || 'off';
   // A tab may close after blur but before posting an otherwise unchanged row.
@@ -62,10 +62,9 @@ function pvRouteChange(before, after, user) {
   if (!after || !user || !after.id) return;
   if (!pvRouteLive(after)) { pvRouteForget(after.id); return; }
   if (!/^[0-9a-f]{24}$/.test(pvRouteEpoch) || !['user','admin'].includes(user.role)) return;
-  // A published order may already say Confirmé while the agent is still entering
-  // its address, phone, product or price. Only an interactive shipping-field edit
-  // is a candidate; PHP decides whether the *saved* row actually just became ready.
-  if (pvRouteLive(before) && !['nom','telephone','adresse','ville','produit','qte','prix','agent'].some(
+  // These are field-edit hints, not eligibility filters. PHP also reconciles
+  // previously complete rows with no browser event at all.
+  if (pvRouteLive(before) && !['nom','telephone','adresse','ville','produit','qte','prix','originLead','agent'].some(
     k => String(before[k] ?? '') !== String(after[k] ?? ''))) return;
   const agent = String(after.agent || '').trim();
   if (user.role === 'user' && !__pvAgentEq(agent, user.agent || user.username)) return;
@@ -102,10 +101,10 @@ function pvRouteObserve(response, snapshot) {
   if (pvRouteEpoch === 'off') { pvRoutePending = false; return; }
   if (snapshot) pvRoutePending = (__pvUnwrap(snapshot[BIG]?.d) || []).some(o =>
     o?._pvRoute?.state === 'queued' && o._pvRoute.epoch === epoch);
-  if (!pvRoutePending || pvRouteDraining) return;
-  // A multi-order publish or interrupted PHP request may leave committed jobs.
-  // Never poll the carrier or send a browser-selected ID, store or payload.
-  pvRouteDraining = true;
+  if (pvRouteDraining || (!pvRoutePending && Date.now() < pvRouteNextCheck)) return;
+  // An occasional authenticated, payload-free tick also recovers an interrupted
+  // enable. The server re-reads the CRM; the browser never chooses rows or shops.
+  pvRouteNextCheck = Date.now()+60000; pvRouteDraining = true;
   fetch('api.php', {method:'POST', cache:'no-store', credentials:'same-origin',
     headers:{'Content-Type':'application/json','X-Sync-Token':Rd},body:JSON.stringify({action:'digylog_route_work'})})
     .then(r => r.ok ? r.json() : null).then(j => {

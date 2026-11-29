@@ -6,7 +6,7 @@ import {PHP, loadPHPRuntime, setPhpIniEntries} from '@php-wasm/universal';
 import {makeFixtures, demoCarrier} from './fixtures.mjs';
 
 const here=fileURLToPath(new URL('.',import.meta.url));
-export async function createDemo({restricted=true}={}) {
+export async function createDemo({restricted=true,showcase=false}={}) {
   const {api,assets}=JSON.parse(execFileSync('python3',[here+'prepare.py'],{encoding:'utf8',maxBuffer:16*1024*1024}));
   const files=new Map(Object.entries(assets).map(([n,b])=>['/app/'+n,Buffer.from(b,'base64')]));
   files.set('/app/',files.get('/app/index.html'));
@@ -19,7 +19,7 @@ export async function createDemo({restricted=true}={}) {
   await setPhpIniEntries(php,{...(restricted?{open_basedir:'/demo:/internal'}:{}),allow_url_fopen:'0',allow_url_include:'0',disable_functions:'curl_exec,curl_multi_exec,fsockopen,pfsockopen,stream_socket_client,proc_open,popen,exec,shell_exec,system,passthru'});
   php.mkdir('/demo');php.writeFile('/demo/api.php',api);
   const accounts=JSON.parse(readFileSync(here+'accounts.json','utf8'));
-  const fixtures=makeFixtures(accounts);
+  const fixtures=makeFixtures(accounts,showcase);
   php.writeFile('/demo/crm_data.json',JSON.stringify(fixtures));
   php.writeFile('/demo/.demo-carrier.json',JSON.stringify(demoCarrier(fixtures.paraveda_orders_v5.d)));
   php.writeFile('/demo/digylog_cfg.json',JSON.stringify({token:'fixture-not-a-real-key',stores:{[accounts[1].agent]:'Atelier A','Atelier Démo B':'Atelier B'}}));

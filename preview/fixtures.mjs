@@ -1,6 +1,6 @@
 // No production snapshots or backups. Deterministic IDs and relative dates
 // let desktop and phone exercise the same date, pagination and role filters.
-export function makeFixtures(accounts) {
+export function makeFixtures(accounts,showcase=false) {
   const now=Date.now(), day=n=>new Date(now-n*864e5).toLocaleDateString('sv-SE',{timeZone:'Africa/Casablanca'});
   const agents=[accounts[1].agent,'Atelier Démo B'];
   const products=[['Carnet Démo',95],['Coffret Démo',160],['Sac Démo',120]];
@@ -17,6 +17,14 @@ export function makeFixtures(accounts) {
   const desks=['Nadia','Somia','Hafida','Hajar','Meryam'];
   for(const o of rows) if (!o.tracking) o.telephone='0600000000'; // fake transport exclusively
   rows[34].agent='Nadia'; // #1035 is an Appel-1 suitable for a confirmation demo
+  if(showcase){
+    // Four fictitious, already-published table rows: enable once, don't edit any row.
+    desks[1]='somiya';
+    for(const o of rows)if(o.statut==='Confirmé'&&!o.tracking&&!o.livraison)o.originLead='';
+    ['Meryam','Hafida','somiya','Nadia'].forEach((agent,i)=>Object.assign(rows[28+i],{
+      idCmd:'1',agent,statut:'Confirmé',tracking:'',livraison:'',originLead:'Leader',telephone:'0600000000',prix:i===1?250:190,qte:i===1?2:1
+    }));
+  }
   const demoUsers=desks.map((agent,i)=>({id:9010+i,role:'user',username:'demo-desk-'+(i+1),password:'preview-only',agent}));
   const data={paraveda_users_v1:[...accounts,...demoUsers], paraveda_orders_v5:rows,paraveda_agent_names_v1:agents,
     paraveda_catalog_v1:products.map(([nom,prix])=>({nom,prix})),paraveda_villes_v2:cities.map(nom=>({nom,prix:20})),

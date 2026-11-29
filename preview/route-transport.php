@@ -16,6 +16,8 @@ function pv_route_http($method,$path,$token,$body=null) {
     'rowStore'=>$row['store'],'validFields'=>isset($row['name'],$row['phone'],$row['price'],$row['address'],$row['city'],$row['refs'][0]['quantity'])];
   file_put_contents($dir.'/.demo-attempts.json',json_encode($attempts));
   if (count(array_filter($attempts,function($a)use($id){return $a['num']===$id;}))>1) return [409,'{}',''];
+  // Optional contract assertions use only synthetic inputs. Don't log the parcel payload.
+  foreach (($demo['expectRow'][$id] ?? []) as $k=>$v) if (!array_key_exists($k,$row) || json_encode($row[$k])!==json_encode($v)) return [422,'{}',''];
   if (isset($demo['reply'])) { $r=$demo['reply']; return [$r[0],json_encode($r[1]),$r[2] ?? '']; }
   $tracking='DEMO-NEW-'.$id;
   $routes=json_decode(file_get_contents($dir.'/.demo-carrier.json'),true);

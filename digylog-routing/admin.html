@@ -202,13 +202,13 @@
   </head>
   <body>
     <header>
-      <b dir="ltr">Paraveda / Digylog v2</b>
+      <b dir="ltr">Paraveda / Digylog v3</b>
       <a href="index.html">الرجوع للـCRM</a>
     </header>
     <main>
       <h1>ربط الوكيلات بالمتاجر</h1>
       <p class="sub">
-        ملي كتتسجّل طلبية كاملة وكتكون Confirmé، كتمشي لمتجر الوكيلة فـ
+        كل طلبية منشورة وكاملة وحالتها Confirmé، حتى إلا كانت مسجّلة قبل التفعيل، كتمشي أوتوماتيكياً لمتجر الوكيلة فـ
         <bdi>Digylog → Commandes non envoyées</bdi>
         . ما كيتصايب حتى بون إرسال.
       </p>
@@ -228,8 +228,11 @@
         <section>
           <h2>2 · الاتصال والتفعيل</h2>
           <p class="sub">
-            فعّل مرة وحدة. إلا تأكدات الطلبية قبل ما يكمل الاسم، الهاتف، المدينة، العنوان، المنتوج، الكمية والثمن، كيتسنى الـCRM حتى تتسجّل المعلومة الناقصة. التفعيل بوحدو ما كيصيفط حتى طلبية قديمة.
+            التفعيل كيشمل الـCRM كامل، ماشي غير الصفحة ولا فترة اليوم. خاص Nom &amp; Prénom، Téléphone، Ville، Adresse، Produit، Quantité، Prix وORIGIN LEAD يكونو عامرين. الناقصة كتسنى حتى تتكمّل، والمسودّة حتى تتنشر. ما خاصّ حتى وكيلة تعاود التأكيد ولا تضغط إرسال.
           </p>
+          <p class="sub">منع التكرار كيعتمد على نفس Num. إلا سبق دخلتي طلبية يدوياً فـDigylog برقم آخر، سجّل Tracking ديالها فالـCRM قبل التفعيل.</p>
+          <p id="scopeCount" class="msg" aria-live="polite"></p>
+          <p id="hold" class="msg bad" role="status" hidden></p>
           <div class="fields">
             <div class="entry">
               <label for="network">رقم الشبكة · Réseau</label>
@@ -239,6 +242,7 @@
               <label for="jeton">مفتاح Digylog · Jeton API</label>
               <input id="jeton" type="password" autocomplete="new-password" />
               <small id="keyState"></small>
+              <small>من Configuration de l’API فـDigylog: استعمل Copier le jeton ديال تطبيق عندو Permissions ديال قراءة المتاجر والشبكات وإنشاء الطلبيات. ما محتاج لا Webhook لا Régénérer le jeton.</small>
             </div>
           </div>
           <div class="entry">
@@ -247,7 +251,7 @@
             <small>هاد الكود خاص بصاحب الموقع. مفتاح Digylog وكود التفعيل ما كيبانوش من السيرفر.</small>
           </div>
           <div class="btns">
-            <button id="enable" class="primary">تحقّق وفعّل</button>
+            <button id="enable" class="primary">فعّل مزامنة الحالية والجديدة</button>
             <button id="test">فحص بلا تفعيل</button>
             <button id="pause" hidden>وقّف الإرسال التلقائي</button>
           </div>
@@ -255,7 +259,7 @@
         </section>
         <section>
           <div class="line">
-            <h2>آخر التأكيدات من بعد التفعيل</h2>
+            <h2>آخر نتائج المزامنة</h2>
             <button id="refresh">تحديث اللائحة</button>
           </div>
           <p class="sub">
@@ -275,10 +279,11 @@
           $ = (id) => document.getElementById(id);
         let revision = '',
           adminId = null,
-          busy = false;
+          busy = false, pumpTimer = 0;
         const errors = {
           token: 'الاتصال ديال CRM مرفوض. دخل من نفس رابط CRM.',
           'admin-required': 'هاد الصفحة غير للأدمين. دخل بحساب الأدمين من نفس CRM.',
+          'scope-required': 'فعّل من صفحة Digylog v3 باش توافق على مزامنة الحالية والجديدة.',
           'owner-code': 'كود التفعيل غير صحيح. دخل نفس كود ZIP.',
           'no-digylog-token': 'ما كاينش Jeton API صالح فالهوست. دخلو هنا فالموقع، ماشي فالشات.',
           'carrier-auth': 'Digylog رفض المفتاح (401/403). راجع Jeton API والصلاحيات ديالو.',
@@ -311,7 +316,7 @@
             cache: 'no-store',
             credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json', 'X-Sync-Token': SYNC },
-            body: JSON.stringify({ action: 'digylog_route_settings', op, adminId, ...extra }),
+            body: JSON.stringify(op === 'work' ? {action:'digylog_route_work'} : { action:'digylog_route_settings', op, adminId, ...extra }),
           });
           const j = await r.json();
           if (!r.ok || j.ok !== true || j.skipped) throw new Error(explain(j));
@@ -324,10 +329,12 @@
         }
         function labelReason(r) {
           if (r === 'unmapped' || r === 'inactive-agent') return 'راجع ربط الوكيلة والمتجر';
+          if (r === 'ambiguous-num') return 'رقم CRM ناقص ولا مكرّر';
+          if (r === 'unverified-save') return 'حفظ من نسخة قديمة أو من حساب غير مطابق؛ راجع الطلبية';
           if (r === 'editing') return 'ملي تسالي الكتابة وتخرج من الخانة غادي تتسجّل';
           if (r === 'bad-phone') return 'راجع رقم الهاتف';
           if (r.startsWith('missing-') || r.startsWith('invalid-')) {
-            const field = {nom:'الاسم', telephone:'الهاتف', ville:'المدينة', adresse:'العنوان', produit:'المنتوج', qte:'الكمية', prix:'الثمن'}[r.split('-')[1]];
+            const field = {nom:'الاسم', telephone:'الهاتف', ville:'المدينة', adresse:'العنوان', produit:'المنتوج', qte:'الكمية', prix:'الثمن', originLead:'ORIGIN LEAD'}[r.split('-')[1]];
             return field ? 'راجع ' + field : 'راجع معلومات الشحن';
           }
           if (r === 'key-changed') return 'تبدّل مفتاح الحساب؛ عاود فحص الإعدادات';
@@ -340,10 +347,8 @@
           return r;
         }
         function render(j) {
-          if (j.routingVersion !== 2) throw new Error('باقي خدام api.php القديم. عوّض الملفات الثلاثة من نفس ZIP فالمجلد ديال CRM وعاود تحميل الصفحة.');
+          if (j.routingVersion !== 3) throw new Error('باقي خدام api.php القديم. عوّض الملفات الثلاثة من نفس ZIP فالمجلد ديال CRM وعاود تحميل الصفحة.');
           revision = j.revision;
-          $('state').textContent = j.enabled ? 'التلقائي خدام' : 'التلقائي موقوف';
-          $('state').classList.toggle('on', j.enabled);
           $('pause').hidden = !j.enabled;
           $('network').value = j.network;
           $('jeton').disabled = j.envToken;
@@ -371,6 +376,16 @@
             line.append(name, inp);
             list.append(line);
           }
+          renderActivity(j);
+          $('app').hidden = false;
+          $('load').hidden = true;
+        }
+        function renderActivity(j) {
+          $('state').textContent = !j.enabled ? 'التلقائي موقوف' : j.hold ? 'المزامنة موقوفة مؤقتاً' : 'التلقائي خدام';
+          $('state').classList.toggle('on', j.enabled && !j.hold);
+          $('scopeCount').textContent = 'الطلبيات الحالية: ' + j.counts.queued + ' واجدة للمزامنة · ' + j.counts.waiting + ' فانتظار التكملة · ' + j.counts.blocked + ' موقوفة · ' + j.counts.review + ' خاصّها التحقق.';
+          $('hold').hidden = !j.hold;
+          if (j.hold) $('hold').textContent = 'باقي الطلبيات محفوظة. ' + (['http-401','http-403','key-changed','private-dir'].includes(j.hold) ? labelReason(j.hold) + '، ومن بعد عاود التفعيل.' : 'الاتصال بـDigylog موقوف مؤقتاً؛ كتستأنف المزامنة تلقائياً.');
           const log = $('recent');
           log.replaceChildren();
           if (!j.recent.length) log.textContent = 'مازال ما تسجّل حتى تأكيد جديد لهاد الربط.';
@@ -395,8 +410,17 @@
             );
             log.append(el);
           }
-          $('app').hidden = false;
-          $('load').hidden = true;
+          clearTimeout(pumpTimer);
+          if (j.enabled && j.counts.queued && !['http-401','http-403','key-changed','private-dir'].includes(j.hold)) pumpTimer = setTimeout(pump, j.hold ? 30000 : 950);
+        }
+        async function pump() {
+          if (busy || document.hidden) { pumpTimer = setTimeout(pump, 2500); return; }
+          const rev = revision;
+          try {
+            await call('work');
+            const j = await call('get');
+            if (!busy && j.revision === rev && revision === rev) renderActivity(j); // don't clobber unsaved owner inputs
+          } catch { if (!busy) pumpTimer = setTimeout(pump, 15000); }
         }
         function controls(on) {
           busy = on;
@@ -420,6 +444,7 @@
             );
             const j = await call(op, {
               stores,
+              scope: 'all-ready-v3',
               revision,
               network: $('network').value,
               ownerCode: $('owner').value.trim(),
@@ -429,18 +454,23 @@
               if (j.tested !== true) throw new Error('الفحص ما تأكدش.');
               say(
                 el,
-                'الفحص ناجح: المتاجر والشبكة موجودين. ما تبدلاتش الإعدادات وما تصيفطات حتى طلبية.',
+                'الفحص ناجح: المتاجر والشبكة موجودين. ' + j.counts.queued + ' طلبية واجدة بهاد الربط. الفحص ما كيخلق حتى طلبية.',
                 true,
               );
               return;
             }
             $('jeton').value = '';
             $('owner').value = '';
-            render(await call('get'));
+            const current = await call('get');
+            render(current);
+            if (j.enabled && current.hold) {
+              say(el, 'الإعدادات محفوظة، ولكن المزامنة موقوفة. شوف السبب فوق قبل ما تطبع التيكيت.', false);
+              return;
+            }
             say(
               el,
               j.enabled
-                ? 'تفعّل الربط. عاودو تحميل CRM فالأجهزة. التأكيد أو تكملة الطلبية المؤكدة غادي يسجّلها بلا إعادة تأكيد.'
+                ? 'تفعّلات مزامنة الحالية والجديدة. ما خاصك لا تعاود التأكيد لا تصيفط يدوياً. تابع النتيجة لتحت.'
                 : 'الإرسال التلقائي موقوف.',
               true,
             );
