@@ -1,0 +1,22 @@
+// No production snapshots or backups. Deterministic IDs and relative dates
+// let desktop and phone exercise the same date, pagination and role filters.
+export function makeFixtures(accounts) {
+  const now=Date.now(), day=n=>new Date(now-n*864e5).toLocaleDateString('sv-SE',{timeZone:'Africa/Casablanca'});
+  const agents=[accounts[1].agent,'Atelier Démo B'];
+  const products=[['Carnet Démo',95],['Coffret Démo',160],['Sac Démo',120]];
+  const cities=['Casablanca','Rabat','Tanger'];
+  const rows=Array.from({length:36}, (_,i)=>{
+    const id=1001+i, [produit,prix]=products[i%3], confirmed=i%5!==4, dateCreation=day(i%8);
+    return {id,idCmd:`DEMO-${id}`,nom:`Client Démo ${String(i+1).padStart(2,'0')}`,
+      agent:agents[i<28?0:1],produit,prix,qte:1,ville:cities[i%3],adresse:'عنوان تجريبي فقط',
+      telephone:'',originLead:['Facebook','Appel','TikTok'][i%3],statut:confirmed?'Confirmé':'Appel-1',
+      livraison:!confirmed?'':['Livrée','Expédier vers','Retour',''][i%4],tracking:`DEMO-${id}`,
+      dateCreation,dateConfirmation:confirmed?dateCreation:'',_u:now-i,commission:20};
+  });
+  const data={paraveda_users_v1:accounts, paraveda_orders_v5:rows,paraveda_agent_names_v1:agents,
+    paraveda_catalog_v1:products.map(([nom,prix])=>({nom,prix})),paraveda_villes_v2:cities.map(nom=>({nom,prix:20})),
+    paraveda_history_v1:[],paraveda_worktimes_v1:[],paraveda_adspend_v1:[],paraveda_chat_v1:[],
+    paraveda_perfrows_v1:[],paraveda_livraison_v1:[],paraveda_remarques_v1:[],paraveda_avances_v1:[],
+    paraveda_returns_v1:[],paraveda_return_audit_v1:[],custom_sheets_v1:{},'sheet_pièce':[]};
+  return Object.fromEntries(Object.entries(data).map(([key,d])=>[key,{t:now,d}]));
+}

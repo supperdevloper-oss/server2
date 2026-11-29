@@ -1,0 +1,4 @@
+[
+  {"id":9001,"username":"demo-admin","password":"preview-only","role":"admin","agent":""},
+  {"id":9002,"username":"demo-agent","password":"preview-only","role":"user","agent":"Atelier Démo A"}
+]

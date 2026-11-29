@@ -1,0 +1,44 @@
+<!doctype html><html lang="ar-MA" dir="rtl"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Paraveda · تحديث الهاتف</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#f2f6f5;color:#132b24;font:16px/1.8 system-ui,sans-serif}main{max-width:660px;margin:8vh auto;padding:28px}section{background:white;padding:clamp(18px,5vw,36px);border:1px solid #d4e2dd;border-radius:18px}small{color:#166652;font-weight:700}h1{font-size:1.7rem;line-height:1.35;margin:10px 0}p{margin:12px 0}label,a{display:block;padding:10px 14px;border-radius:8px;background:#075c49;color:white;font-weight:700;text-align:center}input{display:block;margin:12px auto;max-width:100%}a[hidden]{display:none}#status{min-height:2em}code{direction:ltr;unicode-bidi:isolate;color:inherit}</style>
+</head><body><main><section><small>Paraveda CRM · تحديث محلي</small><h1>صلّح عرض الطلبيات فالتليفون</h1>
+<p>اختار نسخة من <code>index.html</code> اللي كاينة حدا <code>api.php</code> فالهوست ديالك. نخدمو غير فالحاسوب ديالك: الملف ما كيتصيفط لحتى موقع، والأصل كيبقى كيف ما هو.</p>
+<label for="source">١ · اختار الواجهة الحالية</label><input type="file" id="source" accept=".html,text/html">
+<p id="status" role="status"></p><a id="download" download="index.html" hidden>٢ · حمّل index.html المصلّح</a>
+<p>٣ · احتافظ بنسخة من الملفين الحاليين. رفع <code>index.html</code> المصلّح و<code>pv-cache-guard.js</code> اللي مع هاد الأداة لنفس مجلد <code>api.php</code>. إذا المتصفح سمّاه <code>index (1).html</code> بدّل الاسم لـ<code>index.html</code> قبل الرفع.</p>
+<small>ما ترفعش START.html. ما تبدّل حتى ملف بيانات.</small><noscript><p>خاص JavaScript يكون خدام باش تقدر تولّد الملف فالحاسوب ديالك.</p></noscript>
+</section></main>
+<script type="application/json" id="operations">__PATCH_PLAN__</script>
+<script>
+'use strict';
+const ops=JSON.parse(document.querySelector('#operations').textContent), source=document.querySelector('#source');
+const statusLine=document.querySelector('#status'), download=document.querySelector('#download');
+let link;
+source.addEventListener('change', async () => {
+  download.hidden=true; if(link) URL.revokeObjectURL(link);
+  const file=source.files[0]; if(!file) return;
+  try {
+    if(file.size>8*1024*1024) throw Error();
+    let text=(await file.text()).replace(/\r\n?/g,'\n');
+    if (text.includes('pv-cache-guard.js?v=mobile-sync-1') && text.includes('function pvMountCRM()')) {
+      statusLine.textContent='هاد الملف فيه الإصلاح من قبل.';
+    } else {
+      for(const [kind,a,b,c] of ops) {
+        if(kind==='replace') {
+          const parts=text.split(a); if(parts.length!==c+1) throw Error();
+          text=parts.join(b);
+        } else {
+          if(text.split(a).length!==2||text.split(b).length!==2) throw Error();
+          const i=text.indexOf(a), j=text.indexOf(b,i+a.length);
+          if(j<0) throw Error();
+          text=text.slice(0,i)+c+text.slice(j);
+        }
+      }
+      statusLine.textContent='واجد. حمّل الواجهة المصلّحة من الزر لتحت.';
+    }
+    link=URL.createObjectURL(new Blob([text],{type:'text/html;charset=utf-8'}));
+    download.href=link; download.hidden=false;
+  } catch {statusLine.textContent='هاد الملف ماشي النسخة الموافقة لهاد التحديث. تأكد من index.html ديال المجلد الرئيسي. ما تبدّل حتى ملف.';}
+});
+</script></body></html>

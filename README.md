@@ -1,0 +1,48 @@
+# Paraveda CRM — إصلاح الطلبيات فالتليفون
+
+**[تحميل التحديث ديال GitHub](downloads/paraveda-mobile-fix.zip?raw=true)** — للـCRM اللي فـ `public_html/` الخارجي. ماشي تركيب جديد وماشي استرجاع باكاب.
+
+التحميل العمومي فيه `START.html` و`pv-cache-guard.js` فقط، ما فيه لا نسخة الواجهة ديال الزبون لا إعدادات الربط ديالو. فكّو فالحاسوب، حلّ `START.html`، اختار نسخة `index.html` الحالية من الهوست، ومن بعد اضغط «حمّل index.html المصلّح». الأداة كتخدم **بلا إنترنت** وما كتبدّلش الأصل. إلا كانت النسخة مختلفة كترفضها بدل ما تخرّج ملف ناقص.
+
+### التركيب على الهوست الجديد
+
+1. احتافظ بنسخة خاصة من `index.html` و`pv-cache-guard.js` الحاليين خارج المجلد العمومي. تأكد أن التعديلات المعلّقة فالأجهزة تسجلات قبل ما تسد الصفحات.
+2. ارفع غير `index.html` المصلّح و`pv-cache-guard.js` اللي جا معاه (ما ترفعش `START.html`) للبلاصة اللي فيها `api.php` اللي خدام من الحاسوب. مثلاً `public_html/`، **ماشي** `public_html/public_html/`. عوّض الملفين فقط. لا داعي لتغيير PHP ولا الصلاحيات ولا `crm_data.json` ولا `../crm-paraveda-data/` ولا الـjournal ولا المفاتيح.
+3. حلّ **نفس رابط HTTPS ديال الهوست الجديد** فمتصفح التليفون، ماشي اختصار قديم كيشير للدومين القديم. عاود تحميل الصفحة. إلا كان CDN كيكاشي الواجهة، حدّث كاش `index.html` و`pv-cache-guard.js` عند الهوست؛ **ما تمسحش بيانات الموقع فالتليفون**. دخل بنفس الحساب وقارن نفس الفترة. إلا بقى فلتر «اليوم» مختار، اضغط «عرض جميع الفترات» أو «الكل». الوكيلة كتبقى كتشوف غير طلبيات الصفحة ديالها.
+
+إلا تعذّر التحميل غتبان رسالة وزر **«عاود المحاولة»** بلا ما يتهيّأ CRM خاوي. `HTTP 404`: راجع واش الملفين حدا `api.php` فالمجلد الصحيح. `HTTP 403`: راجع توافق نسخة الواجهة مع إعدادات الـAPI فالهوست وتمرير `X-Sync-Token`؛ **ما تشاركش القيمة ديالو**. «الجواب ناقص» أو «ما فيهش نسخة CRM كاملة»: راجع سجل أخطاء PHP وملف الداتا اللي كيقراه `api.php` فالهوست الجديد. ما تستعملش `import.php` وما تعوّضش ملف الداتا غير باش تجرّب. للتراجع رجّع غير جوج ملفات الواجهة من النسخة اللي حتافظتي بها.
+
+**خصوصية:** `public_html1.zip` هو الباكاب الأصلي ما تبدّلش. فيه بيانات زبناء وملفات إعدادات ومفاتيح؛ ما تنشروش وما تحطّوش كـZIP متاح للتحميل فالموقع. إلا سبق تشارك للعموم، خاص تبديل الأسرار المتأثرة. التحديث ما كينقل حتى ملف ديال البيانات أو الباكابات؛ بحال الواجهة الأصلية مازال كيستعمل إعدادات الربط المضمّنة ديالها.
+
+### شنو تصلح وكيفاش تختبر
+
+- قبل، `Promise.race` كان كيفتح React من بعد 2.5 ثواني حتى إلا ما وصلش جواب الـAPI. الـproviders كانوا كيسجلو القيم الأولية كتغييرات معلّقة، والمزامنة كتفوت المفاتيح المعلّقة. الهاتف الجديد يقدر يبقى بلائحة خاوية؛ الحاسوب اللي عندو كاش أو شبكة أسرع ما كيبانش فيه نفس العارض.
+- دابا البداية كتسنى جواب صحيح فيه اليوزرز والطلبيات. إعادة المحاولة، الرجوع للتطبيق والتحديث الدوري كيستعملو نفس الطلب. `ETag` كيتقبل غير من بعد ما يتقرا ويتطبّق الجواب. التعديلات المعلّقة كتبقى محمية، و`304` ما كيعوّضش أول تحميل. إلا تقطعات الشبكة وكان كاش سابق فيه داتا، المستخدم يقدر يختار يفتحو.
+- جهاز جديد كيبدا بـ«الكل»، ماشي «اليوم» اللي كيخبي الطلبات التاريخية. الجهاز اللي اختار فترة كيبقى محتافظ بها. كروت الوكيلة فالتليفون كتتعرض 25 فالصفحة، والبحث باقي فكل نتائجها.
+
+### المعاينة المباشرة (ماشي الهوست الحقيقي)
+
+المعاينة كتبيّن نفس الواجهة، مع `api.php` شغّال بـPHP 8.3 فذاكرة معزولة. كتبدأ بـ36 طلبية مصطنعة للأدمين، منها 28 ديال الوكيلة التجريبية. من الفوق تقدر تبدّل الحساب، تصغّر العرض، ولا تختار «اتصال بطيء» باش تجرّب الجلب من بعد 3.5 ثواني. التغييرات غير فالمعاينة، **ما تدخل حتى معلومات حقيقية**. ما كاين لا ربط بالهوست ولا إشعارات حقيقية. فالخروج تقدر ترجع بالحسابات التجريبية `demo-admin` أو `demo-agent` وكلمة المرور التجريبية `preview-only`.
+
+```sh
+npm ci --prefix preview
+npm test --prefix preview   # isolated PHP read / 304 / edit smoke test
+npm start --prefix preview
+```
+
+هاد السيرفر كيعرض غير لائحة محدّدة ديال ملفات الواجهة، ما كيعرضش مجلد المشروع ولا الباكاب ولا ملف البيانات. ما تستعملش static server فوق جذر المشروع.
+
+### Rebuild / regression tests (development only)
+
+The original repository contains a hosting ZIP, not a frontend source tree. `tools/build_mobile_update.py` reads **only the outer app HTML** and applies checked edits to the bundled module, using the readable code in `mobile-fix/`. It creates an overlay containing only `index.html` and `pv-cache-guard.js`; it never extracts or writes CRM state. If the live HTML has deployment-specific settings, pass `--index /private/path/to/live-index.html` to build from that copy. Unknown code anchors fail the build rather than patching the wrong bundle.
+
+```sh
+python3 tools/build_mobile_update.py       # private local deployment ZIP; never publish it
+python3 tools/build_public_download.py    # reproducible public offline installer
+npm ci --prefix tests
+# Install a test browser if needed, or set CHROMIUM_PATH to an existing Chromium executable.
+./tests/node_modules/.bin/playwright-core install chromium
+npm test --prefix tests
+```
+
+Tests run the distributed frontend in Chromium at a synthetic HTTPS host/subpath, with all network calls intercepted and fictitious users/orders. They exercise a slow multi-MB cold load, login and editing, mobile admin and agent visibility, historical/saved periods, a genuinely empty store, API/JSON/304 recovery, limited phone storage, offline outbox replay and desktop rendering. They also run the published installer from disk with networking disabled and compare its output byte-for-byte with a fresh private build. No production endpoint, customer data, or host access is needed.

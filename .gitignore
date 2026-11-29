@@ -1,0 +1,9 @@
+# Never expand the hosting dump (customer data, logs and keys) into Git.
+/public_html/
+/crm-paraveda-data/
+node_modules/
+__pycache__/
+/test-results/
+/playwright-report/
+# Private, ready-to-upload local build retains the owner's deployment settings.
+/crm-mobile-update.zip
