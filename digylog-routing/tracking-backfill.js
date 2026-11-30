@@ -1,116 +1,98 @@
-// Dedicated ?tracking view. No settings pump, writes on load, contacts with
-// a carrier, server file upload, localStorage staging or automatic retries.
+// Separate from the settings pump. No call on load, retry, carrier traffic,
+// dispatch or status transition. Only a deliberate save button can write.
 function pvOpenTrackingFill() {
   document.querySelector('h1').textContent='استرجاع Tracking للطلبيات القديمة';
   document.title='استرجاع Tracking · CRM';
-  $('routeIntro').textContent='كنطابقو بالـNum الأصلي فقط. ما كنصيفطو لا طلبيات لا بونات، وما كنبدلو لا Suivie لا رقم مسجّل.';
+  $('routeIntro').textContent='كل رقم كيمشي للطلبية ديالو. ما كيتبدّل حتى Tracking مسجّل وما كتعاود تتصيفط حتى طلبية.';
   $('fillLink').hidden=true; $('load').hidden=true; $('trackingFill').hidden=false;
-  const file=$('fillFile'), text=$('fillText'), owner=$('fillOwner'), scan=$('fillScan'), save=$('fillApply'),
-    confirm=$('fillConfirm'), filter=$('fillFilter'), msg=$('fillMsg');
-  const maxBytes=8*1024*1024, maxPairs=10000;
-  let result=null, page=0, working=false;
-  const inputError=()=>new Error('راجع تنسيق الملف: خاص عنوان واحد Num وعنوان واحد Tracking. CSV أو TSV بنص كامل وبنفس عدد الأعمدة فنفس اللائحة.');
-  // Strict delimited text, including quoted separators/newlines and doubled quotes.
-  // Extract just the reference columns; never forward names/phones/the raw file.
-  function* records(s,sep) {
-    let fields=[], value='', quoted=false, closed=false;
-    for (let i=0;i<s.length;i++) {
-      const c=s[i];
-      if (quoted) {
-        if (c!=='"') value+=c;
-        else if (s[i+1]==='"') { value+='"'; i++; }
-        else { quoted=false; closed=true; }
-      } else if (c===sep) { fields.push(value); value=''; closed=false; }
-      else if (c==='\r'||c==='\n') {
-        if(c==='\r' && s[i+1]==='\n')i++;
-        fields.push(value); if(fields.length>1 || value.trim())yield fields;
-        fields=[]; value=''; closed=false;
-      } else if (c==='"' && !value && !closed) quoted=true;
-      else if (closed || c==='"') throw inputError();
-      else value+=c;
-    }
-    if(quoted) throw inputError();
-    fields.push(value); if(fields.length>1 || value.trim())yield fields;
+  const file=$('fillFile'), text=$('fillText'), owner=$('fillOwner'), quick=$('fillQuick'), scan=$('fillScan'), save=$('fillApply'),
+    reset=$('fillReset'), filter=$('fillFilter'), msg=$('fillMsg'), maxBytes=8*1024*1024;
+  let plan=null,page=0,working=false,serial=0;
+  const supplied=()=>!!file.files[0]||!!text.value.trim();
+  const labels={ready:'جاهزة',saved:'تحفّظات',already:'مسجّلة من قبل',missing:'بلا مصدر مطابق',unknown:'Num ما كاينش فالـCRM',excluded:'مسودة أو محذوفة',invalid:'Num أو Tracking غير صالح',conflict:'تعارض فالـNum أو Tracking','existing-conflict':'الرقم المسجّل مختلف أو مستعمل','invalid-crm-num':'السطر فالـCRM بلا Num صالح','duplicate-num':'Num مكرر فالـCRM','reference-as-code':'Num مكرر فبلاصة Tracking','not-tracking':'تعاود ID أو التليفون فبلاصة Tracking','source-check':'خاص مراجعة المصدر','store-check':'المتجر ما تطابقش','receipt-check':'الوصل ما تطابقش','legacy-conflict':'كاين رقم آخر فالمعطيات القديمة','csv-check':'تصدير الـCRM ما طابقش نفس الطلبية','csv-cleared':'خانة Tracking تخوات من بعد هاد التصدير'};
+  const manual=k=>!['ready','saved','already','missing'].includes(k);
+  function controls(){
+    quick.hidden=supplied();reset.hidden=!supplied();
+    quick.disabled=scan.disabled=reset.disabled=working;file.disabled=working||file.dataset.demo==='1';
+    text.readOnly=working||text.dataset.demo==='1';owner.readOnly=working||owner.dataset.demo==='1';
+    save.disabled=working||!plan?.counts.ready;$('fillAccept').hidden=!plan?.counts.ready;
   }
-  function parse(s) {
-    s=s.replace(/^\uFEFF/,'').replace(/^sep=[,;\t]\r?\n/i,''); if (!s.trim()) throw inputError();
-    const norm=x=>x.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f\s_-]/g,'');
-    const names=[['num','ordernum','externalreference','clientreference','referenceclient'],['tracking','traking','trackingnumber','numerodesuivi'],['store','boutique','storename']];
-    const head=s.trimStart().split(/[\r\n]/,1)[0]; let opts=null;
-    for(const sep of [',',';','\t']) {
-      let header; try {header=records(head,sep).next().value?.map(norm);} catch {continue;}
-      if(!header)continue;
-      const idx=names.map(list=>header.map((k,i)=>list.includes(k)?i:-1).filter(i=>i>=0));
-      if(idx[0].length!==1||idx[1].length!==1||idx[2].length>1)continue;
-      if(opts)throw inputError(); opts={sep,cols:header.length,n:idx[0][0],t:idx[1][0],store:idx[2][0]};
-    }
-    if(!opts)throw inputError();
-    const iter=records(s,opts.sep); iter.next(); const pairs=[];
-    for(const r of iter){
-      if(r.length!==opts.cols)throw inputError();
-      if(pairs.length>=maxPairs)throw new Error('اللائحة فوق 10 000 سطر. ما تحفّظ والو.');
-      const n=r[opts.n].trim(),t=r[opts.t].trim(); // no Number(), prefix stripping, rounding or fuzzy matching
-      const pair=[/^[1-9]\d{0,19}$/.test(n)?n:'',/^[a-z0-9_-]{3,80}$/i.test(t)?t:''];
-      if(opts.store!==undefined)pair.push(r[opts.store].trim()); pairs.push(pair);
-    }
-    if(!pairs.length)throw inputError(); return pairs;
-  }
-  async function source() {
-    const f=file.files[0];
-    if(!f && !text.value.trim())return []; // deliberately scan receipts without a file
-    if(f && text.value.trim())throw new Error('اختار إما الملف وإما اللصق، ماشي بجوج.');
-    if((f?f.size:text.value.length)>maxBytes)throw new Error('الحد 8 MiB. خذ غير عمودي Num وTracking من اللائحة كاملة.');
-    if(!f)return parse(text.value);
-    if(!/\.(csv|tsv|txt)$/i.test(f.name))throw inputError();
-    const bytes=new Uint8Array(await f.arrayBuffer());
-    const encoding=bytes[0]===255&&bytes[1]===254?'utf-16le':bytes[0]===254&&bytes[1]===255?'utf-16be':'utf-8';
-    let content; try {content=new TextDecoder(encoding,{fatal:true}).decode(bytes);} catch {throw inputError();}
-    return parse(content);
-  }
-  const labels={ready:'جاهزة',already:'مسجّلة من قبل',missing:'بلا مصدر مطابق',unknown:'Num ما كاينش فالـCRM',excluded:'مسودة أو محذوفة',invalid:'Num أو Tracking غير صالح',conflict:'تعارض فالـNum أو Tracking','existing-conflict':'الرقم المسجّل مختلف أو مستعمل','invalid-crm-num':'السطر فالـCRM بلا Num صالح','duplicate-num':'Num مكرر فالـCRM','reference-as-code':'Num مكرر فبلاصة Tracking. راجع الكود الأصلي','source-check':'خاص مراجعة المصدر','store-check':'المتجر ما تطابقش','receipt-check':'الوصل ما تطابقش','legacy-conflict':'كاين رقم آخر فالمعطيات القديمة'};
-  const manual=k=>!['ready','already','missing'].includes(k);
-  function button(){save.disabled=working||!result?.counts.ready||!confirm.checked;}
-  function clear(){ result=null; confirm.checked=false; $('fillResult').hidden=true; $('fillRows').replaceChildren(); button(); }
-  function lock(on){working=on;scan.disabled=confirm.disabled=on;file.disabled=on||file.dataset.demo==='1';text.readOnly=on||text.dataset.demo==='1';owner.readOnly=on||owner.dataset.demo==='1';button();}
+  function invalidate(){serial++;plan=null;page=0;filter.value='all';$('fillResult').hidden=true;$('fillRows').replaceChildren();msg.hidden=true;controls();}
   function draw(){
-    $('fillMissing').disabled=!result.counts.missing;
-    const items=result.items.filter(r=>filter.value==='all'||(filter.value==='review'?manual(r[2]):r[2]===filter.value));
+    const c=plan.counts, review=Object.entries(c).reduce((n,[k,v])=>n+(manual(k)?v:0),0);
+    $('fillCounts').textContent=(c.saved?'تحفّظات دابا: '+c.saved+' · ':'')+'جاهزة: '+(c.ready||0)+' · مسجّلة: '+(c.already||0)+' · بلا مصدر: '+(c.missing||0)+' · للمراجعة: '+review;
+    $('fillMissing').hidden=!c.missing;$('fillResult').hidden=false;controls();
+    const items=plan.items.filter(r=>filter.value==='all'||(filter.value==='review'?manual(r[2]):r[2]===filter.value));
     const last=Math.max(0,Math.ceil(items.length/25)-1);page=Math.max(0,Math.min(page,last));
     const body=$('fillRows');body.replaceChildren();
     for(const [n,t,state,src] of items.slice(page*25,page*25+25)){
-      const tr=body.insertRow(), origin=state==='invalid'?'سطر الملف '+src:['—','وصل CRM','لائحة Digylog','وصل + لائحة'][src];
+      const tr=body.insertRow(),origin=state==='invalid'?'سطر اللائحة '+src:[(src&1)&&'وصل CRM',(src&2)&&'لائحة Digylog',(src&4)&&'تصدير CRM'].filter(Boolean).join(' + ')||'—';
       [n||'—',t||'—',origin,labels[state]||'خاص المراجعة'].forEach((v,i)=>{const td=tr.insertCell();td.textContent=v;if(i<2)td.dir='ltr';});
     }
     $('fillPage').textContent=(page+1)+' / '+(last+1);$('fillPrev').disabled=page===0;$('fillNext').disabled=page===last;
   }
+  async function source(){
+    const f=file.files[0];if(!f&&!text.value.trim())return {kind:'receipts',pairs:[]};
+    if(f&&text.value.trim())throw new Error('اختار إما الملف وإما اللصق، ماشي بجوج.');
+    if((f?f.size:new Blob([text.value]).size)>maxBytes)throw new Error('الحد 8 MiB للائحة. ما تحفّظ والو.');
+    if(!f)return pvFillReadTable(text.value);
+    if(!/\.(csv|tsv|txt)$/i.test(f.name))throw new Error('اختار CSV أو TSV، أو لصق الجدول بالعناوين.');
+    const bytes=new Uint8Array(await f.arrayBuffer());
+    const encoding=bytes[0]===255&&bytes[1]===254?'utf-16le':bytes[0]===254&&bytes[1]===255?'utf-16be':'utf-8';
+    let content;try{content=new TextDecoder(encoding,{fatal:true}).decode(bytes);}catch{
+      if(encoding!=='utf-8')throw new Error('الملف ما تقراش كنص. استعمل CSV الأصلي.');
+      content=new TextDecoder('windows-1252').decode(bytes); // French spreadsheet exports
+    }
+    if(content.includes('\0'))throw new Error('الملف ما تقراش كنص. اختار CSV الأصلي أو لصق الجدول بالعناوين.');
+    return pvFillReadTable(content);
+  }
+  const nextStep=c=>c.missing?' باقي '+c.missing+' بلا مصدر. خاصهم لائحة نفس حساب Digylog فيها Num وTracking.':'';
+  async function write(current,rev){
+    if(!current?.counts.ready||serial!==rev)return;
+    say(msg,'كنحفظ غير الأرقام المطابقة…',true);
+    const {pairs,proof,until}=current;
+    const j=await call('tracking-apply',{pairs,proof,until,confirmed:true,ownerCode:owner.value.trim()});
+    if(serial!==rev)return;
+    if(j.written!==current.counts.ready)throw new Error('عدد الأرقام اللي تحفّظات ما تأكدش. دير فحص بلا حفظ.');
+    // Keep the missing references available after saving; consume the proof.
+    current.items=current.items.map(r=>r[2]==='ready'?[r[0],r[1],'saved',r[3]]:r);
+    current.counts.saved=j.written;current.counts.ready=0;delete current.proof;delete current.pairs;
+    if(!owner.dataset.demo)owner.value='';file.value='';text.value='';draw();
+    say(msg,'تحفّظ Tracking فـ '+j.written+' طلبية. الأرقام غادي تبان فالـCRM مع المزامنة.'+nextStep(current.counts),true);
+  }
+  async function run(localWrite){
+    if(working || (localWrite&&supplied()))return;
+    invalidate();if(!owner.value.trim()){say(msg,'دخل كود المالك فهاد الموقع.',false);owner.focus();return;}
+    const rev=serial;working=true;controls();say(msg,'كنفحص الأرقام بلا إرسال…',true);
+    try{
+      const input=await source();if(serial!==rev)return;
+      const j=await call('tracking-preview',{pairs:input.pairs,ownerCode:owner.value.trim()});if(serial!==rev)return;
+      if(!Array.isArray(j.items)||!j.counts||typeof j.proof!=='string')throw new Error('خاص api.php ديال استرجاع Tracking فنفس المجلد.');
+      if(input.kind==='crm'&&input.pairs.length&&j.fillVersion!==2)throw new Error('رفع api.php ديال v3.4.1 حدا هاد الصفحة. ما تحفّظ والو.');
+      plan={...j,pairs:input.pairs};draw();
+      if(localWrite&&input.kind==='receipts'&&j.counts.ready){await write(plan,rev);return;}
+      const hint=input.kind==='crm'?(input.pairs.length?'تعرّفنا على تصدير الـCRM. '+input.blanks+' سطر فالملف بلا Tracking. ':'هاد CSV ديال الـCRM ما فيه حتى Tracking مسجّل؛ تفحصات الوصولات بلا الملف. '):'';
+      say(msg,hint+(j.counts.ready?'لقينا '+j.counts.ready+' مطابقة جاهزة. ما تحفّظ والو حتى تضغط على الحفظ.':'ما كاين حتى رقم جديد مطابق باش يتحفّظ.')+nextStep(j.counts),true);
+    }catch(e){if(serial===rev){invalidate();say(msg,(e.message||'العملية ما تأكداتش.')+(localWrite?' تقدر تدير «فحص بلا حفظ».':''),false);}}
+    finally{working=false;controls();}
+  }
+  quick.onclick=()=>run(true);scan.onclick=()=>run(false);
+  save.onclick=async()=>{
+    if(save.disabled||!plan)return;const current=plan,rev=serial;working=true;controls();
+    try{await write(current,rev);}catch(e){if(serial===rev){invalidate();say(msg,(e.message||'الحفظ ما تأكدش.')+' عاود «فحص بلا حفظ».',false);}}
+    finally{working=false;controls();}
+  };
   $('fillMissing').onclick=()=>{
-    if(!result?.counts.missing)return;
-    const nums=result.items.filter(r=>r[2]==='missing').map(r=>r[0]);
+    if(!plan?.counts.missing)return;
+    const nums=plan.items.filter(r=>r[2]==='missing').map(r=>r[0]);
     const url=URL.createObjectURL(new Blob(['Num\r\n'+nums.join('\r\n')+'\r\n'],{type:'text/plain;charset=utf-8'}));
-    const a=document.createElement('a');a.href=url;a.download='CRM-Num-sans-tracking.txt';document.body.append(a);a.click();a.remove();
-    setTimeout(()=>URL.revokeObjectURL(url),1500);
+    const a=document.createElement('a');a.href=url;a.download='CRM-Num-sans-tracking.txt';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);
   };
   $('fillPrev').onclick=()=>{page--;draw();};$('fillNext').onclick=()=>{page++;draw();};filter.onchange=()=>{page=0;draw();};
-  text.oninput=file.onchange=owner.oninput=()=>{clear();msg.hidden=true;};confirm.onchange=button;
-  scan.onclick=async()=>{
-    if(working)return;clear();lock(true);say(msg,'كنفحص الأرقام بلا حفظ…',true);
-    try{
-      if(!owner.value.trim())throw new Error(errors['owner-code']);
-      const pairs=await source(),j=await call('tracking-preview',{pairs,ownerCode:owner.value.trim()});
-      if(!Array.isArray(j.items)||!j.counts||typeof j.proof!=='string')throw new Error('خاص api.php ديال تحديث استرجاع Tracking فنفس المجلد.');
-      result={...j,pairs};filter.value='all';page=0;draw();const c=j.counts;
-      const review=Object.entries(c).reduce((n,[k,v])=>n+(manual(k)?v:0),0);
-      $('fillCounts').textContent='جاهزة: '+(c.ready||0)+' · مسجّلة: '+(c.already||0)+' · بلا مصدر: '+(c.missing||0)+' · نتائج للمراجعة: '+review;
-      $('fillResult').hidden=false;say(msg,'الفحص كمل. ما تحفّظ حتى تغيير.'+(c.missing?' اللي بلا وصل محتاج لائحة Digylog فيها Num وTracking.':''),true);
-    }catch(e){say(msg,e.message||'الفحص ما كملش.',false);}finally{lock(false);}
-  };
-  save.onclick=async()=>{
-    if(save.disabled || working)return;const {pairs,proof,until}=result;clear();lock(true);say(msg,'كنحفظ غير المطابقات اللي راجعتي…',true);
-    try{
-      const j=await call('tracking-apply',{pairs,proof,until,confirmed:true,ownerCode:owner.value.trim()});
-      if(!Number.isInteger(j.written))throw new Error('الحفظ ما تأكدش. عاود الفحص قبل أي محاولة.');
-      if(!owner.dataset.demo)owner.value=''; file.value=''; if(!text.dataset.demo)text.value='';
-      say(msg,'تحفّظ Tracking فـ '+j.written+' طلبية. رجع للـCRM؛ الأرقام غادي تبان مع المزامنة.',true);
-    }catch(e){say(msg,(e.message||'الحفظ ما تأكدش.')+' عاود «فحص بلا حفظ».',false);}finally{lock(false);}
-  };
+  reset.onclick=()=>{file.value=text.value='';invalidate();quick.focus();};
+  text.oninput=owner.oninput=invalidate;
+  file.onchange=()=>{invalidate();if(file.files.length && owner.value.trim())run(false);}; // preview only
+  window.addEventListener('pagehide',()=>{invalidate();if(!owner.dataset.demo)owner.value='';});
+  /* @fill-demo */
+  controls();
 }

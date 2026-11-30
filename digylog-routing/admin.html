@@ -186,6 +186,11 @@
       .check input { width: auto; margin-top: .55em; }
       #reviewBox { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 8px; }
       #fillText { width:100%; padding:8px; font:14px/1.4 monospace; }
+      #trackingFill details { border-top:1px solid var(--line); margin-top:16px; padding-top:12px; }
+      #trackingFill summary { color:var(--forest); font-weight:650; cursor:pointer; padding:5px 0; }
+      #fillCounts { margin:10px 0; font-variant-numeric:tabular-nums; }
+      #fillAccept small { display:block; margin-bottom:6px; }
+      #fillMissing { margin-top:10px; }
       .fill-scroll { overflow:auto; margin-top:12px; }
       .fill-scroll table { width:100%; border-collapse:collapse; font-size:.9rem; }
       .fill-scroll :is(td, th) { text-align:start; border-bottom:1px solid var(--line); padding:6px; }
@@ -211,7 +216,7 @@
   </head>
   <body>
     <header>
-      <b dir="ltr">Paraveda / Digylog v3.4</b>
+      <b dir="ltr">Paraveda / Digylog v3.4.1</b>
       <a href="index.html">الرجوع للـCRM</a>
     </header>
     <main>
@@ -366,6 +371,7 @@
             body: JSON.stringify(op === 'work' ? {action:'digylog_route_work'} : { action:'digylog_route_settings', op, adminId, ...extra }),
           });
           const j = await r.json();
+          if (url!=='api.php' && j?.err==='fill-input' && extra.pairs?.some(p=>p.length===5)) throw new Error('تأكد أن api.php وهاد الصفحة بجوج ديال v3.4.1، وأن الملف من نفس الـCRM. ما تقبلش هاد التصدير.');
           if (url!=='api.php' && (j?.err==='unknown-op' || j?.skipped)) throw new Error('هاد الأداة كتحتاج api.php ديال v3.4 فنفس المجلد. ما تعاودش التفعيل.');
           if (!r.ok || j.ok !== true || j.skipped) throw new Error(explain(j));
           return j;

@@ -85,10 +85,9 @@ def main():
         admin = replace_exact(admin, "$('jeton').disabled = j.envToken;", "$('owner').value='preview-owner-code-only';$('owner').readOnly=true;$('jeton').disabled=true;")
         admin = replace_exact(admin, 'inspected=d;', "inspected=d;$('recoveryOwner').value='preview-owner-code-only';$('recoveryOwner').readOnly=true;")
         # Demo: no upload, paste or real owner secret in this shared preview.
-        admin = replace_exact(admin, "  const maxBytes=", """  file.disabled=true; text.readOnly=owner.readOnly=true;
-  file.dataset.demo=text.dataset.demo=owner.dataset.demo='1'; owner.value='preview-owner-code-only';
-  text.value='Num;Tracking\\n1035;DEMO-FILL-1035';
-  const maxBytes=""")
+        admin = replace_exact(admin, '/* @fill-demo */', """file.dataset.demo=text.dataset.demo=owner.dataset.demo='1'; owner.value='preview-owner-code-only';
+  const demo=document.createElement('button');demo.type='button';demo.textContent='فحص مثال تجريبي';
+  $('fillFile').after(demo);demo.onclick=()=>{if(!working){text.value='Num;Tracking\\n1035;DEMO-FILL-1035';invalidate();scan.click();}};""")
         assets['digylog-admin.html'] = admin.encode()
         assets['pv-cache-guard.js'] = js('pv-cache-guard.js').encode()
         assets['index.html'] = preview_index(read('index.html').decode()).encode()

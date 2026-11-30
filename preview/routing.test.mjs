@@ -475,10 +475,10 @@ test('tracking backfill: exact text Num↔Tracking across the full CRM, not disp
 });
 
 test('tracking backfill: no copied Num, placeholder, raw old send log, or another parcel’s alternate tracking is a source',async t=>{
-  const f=await fixture(t,db=>{db[orders].d=[newRow(101,'Meryam'),newRow(102,'Meryam'),newRow(103,'Meryam',{Tracking:'old-07',dlSent:1,dlRes:'{"success":true}'}),newRow(104,'Hajar'),newRow(105,'Hajar'),newRow(106,'Hajar',{dlTracking:'legacy-106'}),newRow(107,'Hajar',{trackingAlt:'old-107'})];});
-  const list=[['101','101'],['102','PENDING'],['104','OLD-07'],['105','00005'],['106','other-106'],['107','OLD-107']];const v=(await fillPreview(f,list)).json;
-  assert.deepEqual(v.counts,{invalid:1,'reference-as-code':1,'source-check':1,missing:1,conflict:1,'legacy-conflict':1,ready:2});assert.equal((await fillApply(f,list,v)).json.written,2);
-  assert.equal(f.row(107).tracking,'OLD-107');for(const id of [101,102,103,104,106])assert.equal(f.row(id).tracking,'');assert.equal(f.row(105).tracking,'00005');assert.deepEqual(f.attempts(),[]);
+  const f=await fixture(t,db=>{db[orders].d=[newRow(101,'Meryam'),newRow(102,'Meryam'),newRow(103,'Meryam',{Tracking:'old-07',dlSent:1,dlRes:'{"success":true}'}),newRow(104,'Hajar'),newRow(105,'Hajar'),newRow(106,'Hajar',{dlTracking:'legacy-106'}),newRow(107,'Hajar',{trackingAlt:'old-107'}),newRow(108,'Hajar',{idCmd:'CMD-0008'}),newRow(109,'Hajar')];});
+  const list=[['101','101'],['102','PENDING'],['104','OLD-07'],['105','00005'],['106','other-106'],['107','OLD-107'],['108','CMD-0008'],['109','0600000000']];const v=(await fillPreview(f,list)).json;
+  assert.deepEqual(v.counts,{invalid:1,'reference-as-code':1,'source-check':1,missing:1,conflict:1,'legacy-conflict':1,'not-tracking':2,ready:2});assert.equal((await fillApply(f,list,v)).json.written,2);
+  assert.equal(f.row(107).tracking,'OLD-107');for(const id of [101,102,103,104,106,108,109])assert.equal(f.row(id).tracking,'');assert.equal(f.row(105).tracking,'00005');assert.deepEqual(f.attempts(),[]);
 });
 
 test('tracking backfill: owner + live admin + same origin, explicit consent, current signed plan and field-level clocks required',async t=>{
@@ -504,12 +504,28 @@ test('tracking backfill: automatically recover only verified, event-bound receip
   assert.equal((await fillApply(f,[],v)).json.written,2);assert.equal(f.row(9101).tracking,'DEMO-NEW-9101');assert.equal(f.row(9101).livraison,'Retour');assert.equal(f.row(9103).tracking,'');assert.deepEqual(f.row(9101)._pvRoute,db[orders].d.find(o=>o.id===9101)._pvRoute);assert.equal(receipt(9101),rec);assert.equal(f.php.readFileAsText('/demo/.pv-digylog-config.php'),cfg);assert.deepEqual(f.attempts(),ledger);
 });
 
-test('tracking backfill: 2,233 exact pairs in one pass on a 64 MiB primary+mirror CRM (not just the last 30 receipts)',async t=>{
+const csvPair=(o,code,more={})=>{
+  const r={...o,...more},id=String(r.id),parts=['dateCreation','agent','nom','telephone','produit','ville','adresse'].map(k=>String(r[k]??'').replace(/\s+/gu,' ').trim());parts[0]=parts[0].slice(0,10);
+  return [id,code,'',createHash('sha256').update(JSON.stringify(['pv-crm-csv/1',id,...parts,r._del||r._d?'1':'0'])).digest('hex'),String(r._u||0)];
+};
+
+test('express Tracking: native CRM id is not idCmd; row fingerprint, competing claims, deletion, explicit clears and existing values all constrain a CSV restore',async t=>{
+  const base=1796000000000111,ids=Array.from({length:9},(_,i)=>base+i),old=Date.now()-5000;
+  const f=await fixture(t,db=>{db[orders].d=ids.map((id,i)=>newRow(id,'Meryam',{statut:'Confirmé',dateCreation:'2026-08-04',_u:old,nom:'Été / تسجيل '+i,livraison:'Retour',...(i===2?{_f:{tracking:old}}:{}),...(i===4?{tracking:'Existing-00'}:{})}));});
+  const rows=ids.map(id=>f.row(id));const pairs=[csvPair(rows[0],'00001'),csvPair(rows[1],'00002',{telephone:'0700000000'}),csvPair(rows[2],'00003'),csvPair(rows[3],'00004',{_d:1}),csvPair(rows[4],'DIFFERENT'),csvPair(rows[5],'DOUBLE'),csvPair(rows[6],'DOUBLE',{nom:'Different'}),csvPair(rows[7],String(rows[7].id)),csvPair(rows[8],'00009')].reverse();
+  const before=f.read('crm_data.json'),v=(await fillPreview(f,pairs)).json;assert.equal(v.fillVersion,2);assert.deepEqual(v.counts,{ready:2,'csv-check':2,'csv-cleared':1,'existing-conflict':1,conflict:2,'reference-as-code':1});assert.ok(v.items.every(r=>r[3]===4));assert.deepEqual(f.read('crm_data.json'),before);
+  assert.equal((await fillPreview(f,[[...pairs[0].slice(0,3),'x','1']])).json.err,'fill-input');assert.equal((await fillPreview(f,[[...pairs[0].slice(0,4),null]])).json.err,'fill-input');
+  assert.equal((await fillApply(f,pairs.map((p,i)=>i?[...p]:[...p.slice(0,3),'0'.repeat(64),p[4]]),v)).json.err,'stale-fill');
+  await f.run(f.post([f.change(rows[0],{agent:'Hajar'})],{}));assert.equal((await fillApply(f,pairs,v)).json.err,'stale-fill');assert.equal(f.row(ids[8]).tracking,'');
+  const fresh=(await fillPreview(f,pairs)).json;assert.equal(fresh.counts.ready,1);assert.equal((await fillApply(f,pairs,fresh)).json.written,1);assert.equal(f.row(ids[8]).tracking,'00009');assert.equal(f.row(ids[8]).livraison,'Retour');assert.equal(f.row(ids[0]).tracking,'');assert.deepEqual(f.attempts(),[]);
+});
+
+for(const native of [false,true])test(`tracking backfill: 2,233 ${native?'CRM export':'seller'} pairs in one pass on a 64 MiB primary+mirror CRM`,async t=>{
   const f=await fixture(t,()=>{},{restricted:false}),db=f.read('crm_data.json'),base=1796000000000000,n=2233,old=Date.now()-500000;
   db[orders].d=Array.from({length:n+900},(_,i)=>{const r=newRow(base+i,'Meryam',{_u:old,nom:'Synthetic '+i,livraison:'Retour',dateExp:'2026-01-01',statut:'Confirmé',
     remarques:'note de test '.repeat(5),waitingExitedAgent:'Meryam',waitingExitedClient:'Synthetic '+i,waitingExitedProduct:'Article',waitingExitedStatus:'Confirmé',waitingExitedQty:1,waitingExitedAt:old,waitingExitedDate:'2026-01-01',waitingExitedBy:'fixture',commission:20,upsell:0,carosellFlag:'',carousell:'',link:'',motif:'',dateLiv:'',fees:''});r._f=Object.fromEntries(Object.keys(r).slice(2,19).map(k=>[k,old]));if(i>=n)r._del=1;return r;});
   db[orders].t=old;f.put('crm_data.json',db);f.php.mkdir('/crm-paraveda-data');f.php.writeFile('/crm-paraveda-data/crm_data.json',' '+JSON.stringify(db));await setPhpIniEntries(f.php,{memory_limit:'64M'});
-  const pairs=Array.from({length:n},(_,i)=>[String(base+i),'00-'+i]).reverse(),p=await fillPreview(f,pairs);assert.equal(p.httpStatusCode,200);assert.equal(p.json.counts.ready,n);
+  const pairs=Array.from({length:n},(_,i)=>native?csvPair(db[orders].d[i],'00-'+i,{_u:old+1}):[String(base+i),'00-'+i]).reverse(),p=await fillPreview(f,pairs);assert.equal(p.httpStatusCode,200);assert.equal(p.json.counts.ready,n);
   const save=await fillApply(f,pairs,p.json);assert.equal(save.httpStatusCode,200);assert.equal(save.json.written,n);
   const result=f.read('crm_data.json');assert.deepEqual(result,JSON.parse(f.php.readFileAsText('/crm-paraveda-data/crm_data.json')));
   assert.ok(result[orders].d.every((o,i)=>o.tracking===(i<n?'00-'+i:'')&&o.livraison==='Retour'));assert.deepEqual(f.attempts(),[]);

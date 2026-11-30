@@ -28,5 +28,26 @@ export async function createDemo({restricted=true,showcase=false}={}) {
     '/networks':[200,[{id:1,name:'Réseau Démo'}]]}));
   // Fixtures already use current pricing. Do not run historical price migrations on them.
   for(const n of ['.city-price-cut-20261028.done','.commission-cut-20261028.done'])php.writeFile('/demo/'+n,'demo');
+  if(showcase) await seedHistoricalReceipt(php,fixtures);
   return {files,php};
+}
+
+// One historical receipt for the no-file demonstration. All of this happens at
+// startup in the new, offline WASM FS, using the synthetic transport ONLY.
+// Stage one fixture row, mint its regular receipt, pause, and restore the full
+// showcase with just that row's Tracking missing. No seed handler is exposed.
+async function seedHistoricalReceipt(php,fixtures) {
+  const k='paraveda_orders_v5',id=1034,rows=fixtures[k].d,source=rows.find(o=>o.id===id);
+  const o={...source,agent:'Meryam',telephone:'0600000000',statut:'Confirmé',originLead:'Leader',livraison:'',tracking:''};
+  php.writeFile('/demo/crm_data.json',JSON.stringify({...fixtures,[k]:{t:fixtures[k].t,d:[o]}}));
+  const op=async (name,opts={})=>{
+    const r=await php.run({scriptPath:'/demo/api.php',method:'POST',relativeUri:'/api.php',headers:{'Content-Type':'application/json','X-Sync-Token':'paraveda-preview-only','Sec-Fetch-Site':'same-origin'},
+      body:Buffer.from(JSON.stringify({action:'digylog_route_settings',adminId:9001,op:name,ownerCode:'preview-owner-code-only',...opts}))});
+    if(r.httpStatusCode!==200||!r.json.ok)throw new Error('Cannot initialize historical fixture');return r.json;
+  };
+  await op('enable',{scope:'all-ready-v3',stores:{},network:1,revision:''});await op('pause',{revision:(await op('get')).revision});
+  const stored=JSON.parse(php.readFileAsText('/demo/crm_data.json'))[k];
+  if(stored.d.length!==1||stored.d[0].tracking!=='DEMO-NEW-'+id)throw new Error('Missing synthetic receipt');
+  fixtures[k]={t:Math.max(Date.now(),stored.t+1),d:rows.map(r=>r.id===id?{...stored.d[0],livraison:'Retour',tracking:''}:r)};
+  php.writeFile('/demo/crm_data.json',JSON.stringify(fixtures));
 }

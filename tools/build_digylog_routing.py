@@ -151,7 +151,7 @@ def route_admin(sync):
         raise ValueError('Unsupported deployment setting')
     html = patch((SRC / 'admin.html').read_text(), '/* @pv-device-db */', (ROOT / 'mobile-fix/device-db.js').read_text())
     html = patch(html, '<!-- @tracking-backfill -->', (SRC / 'tracking-backfill.html').read_text())
-    html = patch(html, '/* @tracking-backfill */', (SRC / 'tracking-backfill.js').read_text())
+    html = patch(html, '/* @tracking-backfill */', (SRC / 'tracking-source.js').read_text() + '\n' + (SRC / 'tracking-backfill.js').read_text())
     return patch(html, '__PV_SYNC__', sync)
 
 

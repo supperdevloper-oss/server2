@@ -171,24 +171,69 @@ test('historical Tracking: original quoted CSV or pasted text, preview/confirm, 
   data[orderKey].d=ids.map((id,i)=>({...data[orderKey].d[0],id,idCmd:'1',agent:'Meryam',nom:'History '+i,tracking:'',statut:'Confirmé',livraison:'Retour',dateExp:'2026-02-01'}));
   php.writeFile('/demo/crm_data.json',JSON.stringify(data));const posts=[],errors=[],outside=[],p=await openCrm(browser,php,files,posts,errors,outside,'admin',true);
   await p.locator('.pv-cmd-table td[data-field="tracking"]').first().waitFor();await p.goto(origin+'/app/digylog-admin.html?tracking=1');
-  const scan=p.getByRole('button',{name:'فحص بلا حفظ'}),save=p.getByRole('button',{name:'حفظ المطابقات فقط'}), check=p.locator('#fillConfirm');await scan.waitFor();
+  const scan=p.getByRole('button',{name:'فحص بلا حفظ'}),save=p.locator('#fillApply');await p.locator('#fillSource summary').click();await scan.waitFor();
   const start=posts.length, fillPosts=()=>posts.slice(start);assert.equal(await p.locator('#app').isVisible(),false);
   await p.locator('#fillOwner').fill('preview-owner-code-only');await scan.click();await p.locator('#fillCounts').getByText(/بلا مصدر: 2/).waitFor();assert.equal(await save.isEnabled(),false);
   const download=p.waitForEvent('download');await p.locator('#fillMissing').click();const exported=await download;
   const chunks=[];for await(const chunk of await exported.createReadStream())chunks.push(chunk);
   assert.equal(Buffer.concat(chunks).toString(),`Num\r\n${a}\r\n${b}\r\n`);assert.equal(exported.suggestedFilename(),'CRM-Num-sans-tracking.txt');
   const csv=`\uFEFFNom;Tracking;Num;Adresse\r\n"not;submitted";00-mR;${b};"not\r\nsubmitted"\r\n"a ""b""";00071;${a};Private secret comment\r\n`;
-  await p.locator('#fillFile').setInputFiles({name:'export.csv',mimeType:'text/csv',buffer:Buffer.from(csv)});await scan.click();await p.locator('#fillCounts').getByText(/جاهزة: 2/).waitFor();
-  assert.equal(await save.isEnabled(),false);assert.deepEqual(fillPosts().at(-1).pairs,[[String(b),'00-mR'],[String(a),'00071']]);assert.ok(!JSON.stringify(fillPosts()).includes('submitted'));
-  assert.ok(read()[orderKey].d.every(o=>o.tracking===''));await check.check();assert.equal(await save.isEnabled(),true);
+  await p.locator('#fillFile').setInputFiles({name:'export.csv',mimeType:'text/csv',buffer:Buffer.from(csv)});await p.locator('#fillCounts').getByText(/جاهزة: 2/).waitFor();
+  assert.equal(await save.isEnabled(),true);assert.deepEqual(fillPosts().at(-1).pairs,[[String(b),'00-mR'],[String(a),'00071']]);assert.ok(!JSON.stringify(fillPosts()).includes('submitted'));
+  assert.ok(read()[orderKey].d.every(o=>o.tracking===''));assert.equal(fillPosts().filter(r=>r.op==='tracking-apply').length,0);
+  // French seller spreadsheet, UTF-16 BOM and separator directive: no header renaming.
+  const french=`\uFEFFsep=;\r\nRéférence client;N° de suivi;Ville\r\n${b};00-mR;Rabat\r\n${a};00071;Rabat`;
+  const done=p.waitForResponse(r=>r.request().method()==='POST'&&r.request().postDataJSON().op==='tracking-preview');
+  await p.locator('#fillFile').setInputFiles({name:'liste.tsv',mimeType:'text/plain',buffer:Buffer.from(french,'utf16le')});await done;
+  await p.locator('#fillCounts').getByText(/جاهزة: 2/).waitFor();assert.deepEqual(fillPosts().at(-1).pairs,[[String(b),'00-mR'],[String(a),'00071']]);
   // A changed source invalidates the preview. No partial import after a ragged row or an ambiguous header.
-  await p.locator('#fillFile').setInputFiles([]);for(const bad of ['Num;Tracking\n123;Y-1;extra','Num,Tracking,Num\n123,Y-1,123','Num;Tracking\n"123;Y-1']){
+  await p.locator('#fillFile').setInputFiles([]);for(const bad of ['Num;Tracking\n123;Y-1;extra','Num,Tracking,Num\n123,Y-1,123','Num;Tracking\n"123;Y-1','Num;Tracking\n123;0001\nTracking;Num\n0002;124']){
     await p.locator('#fillText').fill(bad);await scan.click();await p.locator('#fillMsg').getByText(/راجع تنسيق الملف/).waitFor();assert.equal(await p.locator('#fillApply').isEnabled(),false);
   }
   await p.locator('#fillText').fill(`Tracking\tNum\n00-mR\t${b}\n00071\t${a}`);await scan.click();await p.locator('#fillCounts').getByText(/جاهزة: 2/).waitFor();
-  await check.check();await save.click();await p.locator('#fillMsg').getByText(/تحفّظ Tracking فـ 2 طلبية/).waitFor();assert.equal(await p.locator('#fillOwner').inputValue(),'');
+  await save.click();await p.locator('#fillMsg').getByText(/تحفّظ Tracking فـ 2 طلبية/).waitFor();assert.equal(await p.locator('#fillOwner').inputValue(),'');
   assert.ok(fillPosts().every(r=>r.action==='digylog_route_settings'&&['tracking-preview','tracking-apply'].includes(r.op)));assert.equal(fillPosts().filter(r=>r.op==='tracking-apply').length,1);
   assert.equal(php.fileExists('/demo/.demo-attempts.json'),false);await p.getByRole('link',{name:'الرجوع للـCRM'}).click();
   for(const [i,code] of ['00071','00-mR'].entries()){const tr=p.locator('tr[data-fill-idx]').filter({has:p.locator(`td[data-field="nom"] input[value="History ${i}"]`)});await tr.getByRole('button',{name:code,exact:true}).waitFor();assert.equal(await tr.locator('td[data-field="tracking"]').innerText(),code);assert.equal(await tr.locator('td[data-field="livraison"] select').inputValue(),'Retour');}
   assert.deepEqual(errors,[]);assert.deepEqual(outside,[]);
+});
+
+test('express Tracking: round trip the real grid’s commandes-filtrees.csv unchanged; a blank CRM export is not an error or a carrier source',async t=>{
+  const {createDemo}=await import('../preview/runtime.mjs'),{php,files}=await createDemo();
+  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined});t.after(async()=>{await browser.close();php.exit()});
+  files.set('/app/digylog-admin.html',execFileSync('python3',['-c',"from build_digylog_routing import route_admin; print(route_admin('paraveda-preview-only'))"],{cwd:path.join(__dirname,'../tools')}));
+  const read=()=>JSON.parse(php.readFileAsText('/demo/crm_data.json')),put=db=>php.writeFile('/demo/crm_data.json',JSON.stringify(db)),db=read();
+  const a=1796000000000131,codes=['0000007', 'Mr-00082', ''];db[orderKey].d=codes.map((code,i)=>({...db[orderKey].d[0],id:a+i,idCmd:'1',telephone:'0600000000',agent:'Meryam',nom:`Private Démo "${i}"`,produit:'Sélection / شاي',adresse:'Démo A, Apt 5',statut:'Confirmé',livraison:'Retour',tracking:code}));put(db);
+  const posts=[],outside=[],errors=[],p=await openCrm(browser,php,files,posts,errors,outside,'admin',true);
+  const exportGrid=async()=>{
+    const sel=p.locator('.pv-cmd-table thead input[type="checkbox"]');await sel.waitFor();await sel.check();const d=p.waitForEvent('download');await p.getByTitle('تصدير المحدد CSV',{exact:true}).click();const dl=await d;
+    assert.equal(dl.suggestedFilename(),'commandes-filtrees.csv');const b=[];for await(const chunk of await dl.createReadStream())b.push(chunk);return Buffer.concat(b);
+  };
+  const file=await exportGrid(),header=file.toString('utf8').split('\n')[0].trim().split(',');assert.ok(header.includes('id')&&header.includes('idCmd')&&header.includes('tracking')&&!header.includes('Num'));
+  await p.goto(origin+'/app/digylog-admin.html?tracking=1');const base=read();base[orderKey].t+=1;for(const o of base[orderKey].d)o.tracking='';put(base);
+  await p.locator('#fillQuick').waitFor();const start=posts.length,received=()=>posts.slice(start);assert.equal(await p.locator('#fillFile').isVisible(),false);await p.locator('#fillOwner').fill('preview-owner-code-only');await p.locator('#fillSource summary').click();
+  const choose=buffer=>p.locator('#fillFile').setInputFiles({name:'commandes-filtrees.csv',mimeType:'text/csv',buffer});
+  // A filename alone or ID/phone/row order can never establish the join.
+  await choose(Buffer.from('ID;Tracking\r\n1;unsafe-007'));await p.locator('#fillMsg').getByText(/ما بانش Num/).waitFor();assert.equal(received().length,0);
+  await choose(Buffer.from(file.toString().replace('0000007','').replace('Mr-00082','')));await p.locator('#fillMsg').getByText(/ما فيه حتى Tracking مسجّل/).waitFor();assert.deepEqual(received().at(-1).pairs,[]);assert.equal(await p.locator('#fillApply').isEnabled(),false);
+  await choose(file);await p.locator('#fillCounts').getByText(/جاهزة: 2/).waitFor();assert.equal(await p.locator('#fillQuick').isVisible(),false);assert.equal(received().at(-1).pairs.length,2);assert.ok(received().at(-1).pairs.every(r=>r.length===5&&r[3].length===64));
+  assert.doesNotMatch(JSON.stringify(received()),/0600000000|Private Démo|Apt 5|Sélection/);assert.deepEqual(read(),base);assert.ok(received().every(r=>r.op==='tracking-preview'));
+  await p.locator('#fillApply').click();await p.locator('#fillMsg').getByText(/تحفّظ Tracking فـ 2 طلبية/).waitFor();assert.deepEqual(read()[orderKey].d.map(o=>o.tracking),codes);assert.equal(received().filter(r=>r.op==='tracking-apply').length,1);
+  assert.equal(php.fileExists('/demo/.demo-attempts.json'),false);assert.deepEqual(outside,[]);assert.deepEqual(errors,[]);
+});
+
+test('express Tracking: one explicit no-file click restores every verified local receipt and nothing else; no stored credentials or retry',async t=>{
+  const {createDemo}=await import('../preview/runtime.mjs'),{php,files}=await createDemo();const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined});t.after(async()=>{await browser.close();php.exit()});
+  files.set('/app/digylog-admin.html',execFileSync('python3',['-c',"from build_digylog_routing import route_admin; print(route_admin('paraveda-preview-only'))"],{cwd:path.join(__dirname,'../tools')}));
+  const read=n=>JSON.parse(php.readFileAsText('/demo/'+n)),put=(n,v)=>php.writeFile('/demo/'+n,JSON.stringify(v));const data=read('crm_data.json'),a=1796000000000121;
+  data[orderKey].d=[0,1,2].map(i=>({...data[orderKey].d[0],id:a+i,idCmd:'1',agent:'Meryam',nom:'Local test '+i,telephone:'0600000000',statut:i===2?'Appel-1':'Confirmé',livraison:'',tracking:''}));put('crm_data.json',data);
+  const invoke=async (action,extra={})=>(await php.run({scriptPath:'/demo/api.php',relativeUri:'/api.php',method:'POST',headers:{'Content-Type':'application/json','X-Sync-Token':'paraveda-preview-only','Sec-Fetch-Site':'same-origin'},body:Buffer.from(JSON.stringify({action,adminId:9001,...extra}))})).json;
+  const op=(op,opts)=>invoke('digylog_route_settings',{op,ownerCode:'preview-owner-code-only',...opts});await op('enable',{scope:'all-ready-v3',stores:{},network:1,revision:''});while((await invoke('digylog_route_work')).worked){};await op('pause',{revision:(await op('get')).revision});
+  const before=read('crm_data.json'),ledger=read('.demo-attempts.json');assert.equal(ledger.length,2);for(const o of before[orderKey].d){o.tracking='';o.livraison='Retour';}before[orderKey].t+=500;put('crm_data.json',before);
+  const posts=[],errors=[],outside=[],p=await openCrm(browser,php,files,posts,errors,outside,'admin',true);await p.locator('.pv-cmd-table td[data-field="tracking"]').first().waitFor();await p.goto(origin+'/app/digylog-admin.html?tracking=1');await p.locator('#fillQuick').waitFor();
+  const start=posts.length,ops=()=>posts.slice(start).map(r=>r.op);await p.locator('#fillOwner').fill('wrong');assert.deepEqual(ops(),[]);await p.locator('#fillQuick').click();await p.locator('#fillMsg').getByText(/كود التفعيل غير صحيح/).waitFor();assert.deepEqual(ops(),['tracking-preview']);assert.deepEqual(read('crm_data.json'),before);
+  await p.locator('#fillOwner').fill('preview-owner-code-only');await p.getByRole('button',{name:'عمّر Tracking بلا ملف'}).click();await p.locator('#fillMsg').getByText(/تحفّظ Tracking فـ 2 طلبية.*باقي 1 بلا مصدر/).waitFor();
+  assert.deepEqual(ops(),['tracking-preview','tracking-preview','tracking-apply']);assert.ok(posts.slice(start).every(r=>!r.pairs.length));assert.equal(posts.at(-1).confirmed,true);assert.equal(await p.locator('#fillOwner').inputValue(),'');
+  const rows=read('crm_data.json')[orderKey].d;assert.deepEqual(rows.map(o=>o.tracking),['DEMO-NEW-'+a,'DEMO-NEW-'+(a+1),'']);assert.ok(rows.every(o=>o.livraison==='Retour'));assert.deepEqual(read('.demo-attempts.json'),ledger);
+  await p.reload();await p.locator('#fillQuick').waitFor();assert.equal(await p.locator('#fillOwner').inputValue(),'');assert.deepEqual(ops(),['tracking-preview','tracking-preview','tracking-apply']);assert.deepEqual(errors,[]);assert.deepEqual(outside,[]);
 });
