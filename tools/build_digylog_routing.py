@@ -63,7 +63,7 @@ def route_api(api, owner_code):
     # browser's credentials, the owner verifier, or any secret from the old dump.
     seal_key = hmac.digest(owner_code.encode(), b'paraveda/route-storage/v2', 'sha256').hex()
     storage = patch((SRC / 'storage.php').read_text(), '__PV_SEAL_KEY__', seal_key)
-    fragments = '\n'.join(f.removeprefix('<?php\n') for f in [storage, (SRC / 'eligibility.php').read_text(), settings, (SRC / 'confirmations.php').read_text()])
+    fragments = '\n'.join(f.removeprefix('<?php\n') for f in [storage, (SRC / 'eligibility.php').read_text(), settings, (SRC / 'confirmations.php').read_text(), (SRC / 'recovery.php').read_text()])
     api = replace_section(api, 'function pv_view_token() {', 'function pv_view_get($path, $token)',
                           fragments + '\nfunction pv_view_token() { return pv_route_token(pv_route_cfg()); }\n\n')
     api = patch(api, '// Only the authenticated read-only status viewer is enabled for Digylog.', '''// New owner settings and committed confirmation jobs only. Legacy bulk/cron/hook paths stay off.

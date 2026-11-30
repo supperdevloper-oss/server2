@@ -325,3 +325,87 @@ test('unattended PHP CLI tick uses the same sealed scope and reservations, witho
   php.writeFile('/demo/runner.php',`<?php register_shutdown_function(function(){ $rows=json_decode(file_get_contents(__DIR__.'/crm_data.json'),true)['${orders}']['d']; $sent=[]; foreach($rows as $o) if(in_array($o['id'],[6500,6501],true)) $sent[]=$o['tracking']; echo json_encode($sent); }); require __DIR__.'/api.php';`);
   const r=await php.cli(['php','/demo/runner.php','--digylog-work','/demo']);const [text,code]=await Promise.all([r.stdoutText,r.exitCode]);assert.equal(code,0);assert.match(text,/jobs processed: 2/);assert.match(text,/\["DEMO-NEW-6500","DEMO-NEW-6501"\]/);
 });
+
+const inspect=(f,id)=>f.admin('inspect',{orderId:String(id)}).then(r=>r.json.detail);
+function ageReview(f,id){const d=f.read('crm_data.json');d[orders].d.find(o=>o.id===id)._pvRoute.at-=180000;f.put('crm_data.json',d)}
+async function recovery(f,id,proof,extra={}){
+  return f.admin('recover-absent',{orderId:String(id),confirmNum:String(id),checkedAbsent:true,proof,ownerCode:'preview-owner-code-only',revision:(await f.page()).revision,...extra});
+}
+
+test('existing v3 review for imane: read-only inspection, then one owner-checked recovery of exactly that Num/store, across stale edits and replay',async t=>{
+  const id=1796000000000123,store='Slim-Bio-IM';
+  const f=await fixture(t,(db,read,put)=>{
+    db.paraveda_agent_names_v1.d.push('imane');db[orders].d.push(newRow(id,'imane',{statut:'Confirmé',telephone:'0100000000',ville:'Agadir',prix:220}));
+    const dir=read('.demo-routing.json');dir['/stores'][1].push({name:store});dir.reply=[200,{success:false}];put('.demo-routing.json',dir);
+  });
+  // Produce the previous release's sealed (event,result) format and coarse reason, then upgrade only code.
+  const path='/demo/api.php',modern=f.php.readFileAsText(path);
+  f.php.writeFile(path,modern.replace("'binding'=>pv_route_binding($cfg,$job['store']),",'')
+    .replace(/  \$shipping=pv_route_shipping\(\$o\);[\s\S]*?return crm_dl_order_missing\(\$shipping\);/,'  return crm_dl_order_missing(pv_route_shipping($o));')
+    .replace(/function pv_route_result\([\s\S]*?(?=function pv_route_binding)/,"function pv_route_result($r,$id){return ['state'=>'review','reason'=>'unverified'];}\n"));
+  await f.operate('enable',{stores:{imane:store}});assert.equal(f.attempts().length,1);assert.equal(f.row(id)._pvRoute.reason,'unverified');f.php.writeFile(path,modern);
+  const cfg=f.php.readFileAsText(localCfg),before=f.php.readFileAsText(receipt(id)),snap=f.php.readFileAsText('/demo/crm_data.json');
+  assert.equal((await inspect(f,id)).gate,'bad-phone');assert.equal(f.php.readFileAsText('/demo/crm_data.json'),snap);
+  await f.run(f.post([f.change(f.row(id),{telephone:'0600000000'})],{}));assert.equal((await inspect(f,id)).gate,'wait-for-index');
+  ageReview(f,id);let d=await inspect(f,id);assert.equal(d.gate,'check-absence');assert.equal(d.http,null);assert.equal(d.store,store);assert.equal(d.reason,'unverified');
+  assert.doesNotMatch(JSON.stringify(d),/0100000000|fixture-not-a-real-key|preview-owner-code-only|signature|keyHash|Adresse/i);
+  assert.equal((await f.admin('inspect',{orderId:String(id),adminId:9010})).httpStatusCode,403);
+  for(const [extra,err] of [[{checkedAbsent:false},'check-required'],[{confirmNum:'1'},'check-required'],[{ownerCode:''},'owner-code'],[{revision:'stale'},'stale-settings'],[{adminId:9010},'admin-required']]){
+    assert.equal((await recovery(f,id,d.proof,extra)).json.err,err);
+  }
+  const corrected=f.change(f.row(id),{adresse:'Updated demo address'});await f.run(f.post([corrected],{}));
+  assert.equal((await recovery(f,id,d.proof)).json.err,'stale-review');await f.work();assert.equal(f.attempts().length,1);assert.equal(f.php.readFileAsText(receipt(id)),before);
+  d=await inspect(f,id);const c=f.read('.demo-routing.json');delete c.reply;c.expectRow={[id]:{num:String(id),phone:'0600000000',city:'Agadir',price:220,store}};f.put('.demo-routing.json',c);
+  const r=await recovery(f,id,d.proof);assert.deepEqual(r.json,{ok:true,state:'created',reason:''});
+  assert.equal(f.row(id).tracking,'DEMO-NEW-'+id);assert.equal(f.row(id).livraison,'Expédier vers');assert.equal(f.php.readFileAsText(localCfg),cfg);
+  assert.equal((await recovery(f,id,d.proof)).json.err,'review-locked');await f.run(f.post([corrected],{}));await f.work();
+  assert.deepEqual(f.attempts().map(a=>[a.path,a.num,a.store,a.status,a.checkDuplicate]),Array(2).fill(['/orders',String(id),store,0,1]));
+});
+
+test('uncertainty is never treated as absence: duplicate at carrier consumes the sole checked attempt; unrelated, corrupt or changed routes cannot be forced',async t=>{
+  const id=8750;const f=await fixture(t,(db,read,put)=>{
+    db[orders].d.push(newRow(id,'Hajar',{statut:'Confirmé'}));put('.demo-routing.json',{...read('.demo-routing.json'),reply:[200,{success:true}],createdDespiteReply:true});
+  });await f.operate('enable');ageReview(f,id);const c=f.read('.demo-routing.json');delete c.reply;f.put('.demo-routing.json',c);
+  let d=await inspect(f,id);assert.equal(d.reason,'no-num');assert.equal(d.http,200);assert.equal(d.gate,'check-absence');
+  const saved=f.php.readFileAsText(receipt(id));f.php.writeFile(receipt(id),'bad');assert.equal((await inspect(f,id)).gate,'no-matching-receipt');assert.equal((await recovery(f,id,d.proof)).json.err,'review-locked');f.php.writeFile(receipt(id),saved);
+  assert.equal((await recovery(f,8751,d.proof)).json.err,'review-locked');
+  await f.operate('pause');assert.equal((await inspect(f,id)).gate,'paused-or-held');await f.operate('enable',{stores:{Hajar:'agent-10'}});
+  assert.notEqual((await inspect(f,id)).gate,'check-absence');assert.equal((await recovery(f,id,d.proof)).json.err,'review-locked');
+  await f.operate('enable',{stores:{Hajar:'Slim-Bio-HJ'}});d=await inspect(f,id);assert.equal(d.gate,'check-absence');
+  assert.equal(f.attempts().length,1);const r=await recovery(f,id,d.proof);assert.equal(r.json.state,'review');assert.equal(r.json.reason,'http-409');assert.equal(f.row(id).tracking,'');assert.equal(f.row(id).livraison,'');
+  assert.equal((await inspect(f,id)).gate,'recovery-used');assert.equal((await recovery(f,id,d.proof)).json.gate,'recovery-used');await f.work();
+  assert.equal(f.attempts().length,2);assert.ok(f.attempts().every(a=>a.checkDuplicate===1&&a.status===0));
+});
+
+test('safe seller diagnostics and exact order-record aliases: distinguish validation, conflicting/missing echo and timeout; never retain raw response data',async t=>{
+  const f=await fixture(t);await f.operate('enable');const cfg=f.read('.demo-routing.json');
+  const cases=[
+    [[422,{errors:{'orders.0.phone':['do not expose private-example']}}],'rejected-phone'],
+    [[200,[{isSuccess:false,errors:{city:'private-example'}}]],'rejected-city'],
+    [[201,[{num:'8782',orderNum:'other',tracking:'WRONG'}]],'different-num'],
+    [[201,[{orderNum:'8783',tracking:'A01',tracking_number:'B02'}]],'conflicting-tracking'],
+    [[201,[{num:'8784',success:'false',tracking:'WRONG'}]],'carrier-rejected'],
+    [[201,[{num:'8785',refs:[{tracking:'NESTED'}]}]],'no-tracking'],
+    [[201,{data:{orders:[{clientReference:'8786',trackingNumber:'OK-8786'}]}}],''],
+    [[0,null,'timeout'],'transport']
+  ];
+  for(const [i,[reply,reason]] of cases.entries()){
+    const id=8780+i;f.put('.demo-routing.json',{...cfg,reply});await f.run(f.post([newRow(id,'Hajar',{statut:'Confirmé'})],{}));
+    assert.equal(f.row(id)._pvRoute.reason,reason);assert.equal(f.row(id).livraison,reason?'':'Expédier vers');assert.equal(f.row(id).tracking,reason?'':'OK-8786');
+    if(reason){const d=await inspect(f,id);assert.equal(d.http,reply[0]);assert.doesNotMatch(JSON.stringify(d),/private-example/);}
+  }
+});
+
+test('crash after the checked reservation: worker consumes the saved result, not another POST; never erase the original receipt',async t=>{
+  const id=8790,f=await fixture(t,(db,read,put)=>{db[orders].d.push(newRow(id,'Hajar',{statut:'Confirmé'}));put('.demo-routing.json',{...read('.demo-routing.json'),reply:[422,{errors:{city:'private-example'}}]})});
+  await f.operate('enable');ageReview(f,id);const d=await inspect(f,id);assert.equal(d.gate,'check-absence');
+  const path='/demo/api.php',api=f.php.readFileAsText(path);
+  f.php.writeFile(path,api.replace('if (!pv_route_execute($s,$cfg,$id,$job,$req))',"if (true) return ['ok'=>false,'err'=>'simulated-stop']; if (!pv_route_execute($s,$cfg,$id,$job,$req))"));
+  assert.equal((await recovery(f,id,d.proof)).json.err,'simulated-stop');f.php.writeFile(path,api);assert.equal(f.row(id)._pvRoute.state,'queued');
+  assert.equal((await f.work()).json.worked,true);assert.equal(f.row(id)._pvRoute.reason,'recovery-reserved');assert.equal((await inspect(f,id)).gate,'recovery-used');
+  assert.equal((await recovery(f,id,d.proof)).json.err,'review-locked');assert.equal(f.row(id).tracking,'');assert.equal(f.attempts().length,1);
+  // Decode only a synthetic receipt inside the sealed WASM fixture; return no key or body.
+  const seal=api.slice(api.indexOf('const PV_ROUTE_SEAL_KEY'),api.indexOf('/* One source of truth'));
+  f.php.writeFile('/demo/check.php',`<?php ${seal}\n$s=pv_route_sealed_store(__DIR__);$v=pv_route_load($s,pv_route_receipt_path($s,'${id}'));echo json_encode([$v['result']['reason'],$v['recovery']['previous']['reason'],$v['recovery']['previous']['http']]);`);
+  assert.deepEqual((await f.php.run({scriptPath:'/demo/check.php'})).json,['recovery-reserved','rejected-city',422]);
+});

@@ -181,6 +181,10 @@
       .log bdi {
         font-weight: 650;
       }
+      .log button { margin-inline-start: 8px; font-size: .84rem; }
+      .check { display: flex; align-items: start; gap: 8px; margin: 14px 0; }
+      .check input { width: auto; margin-top: .55em; }
+      #reviewBox { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 8px; }
       [hidden] {
         display: none !important;
       }
@@ -202,7 +206,7 @@
   </head>
   <body>
     <header>
-      <b dir="ltr">Paraveda / Digylog v3</b>
+      <b dir="ltr">Paraveda / Digylog v3.2</b>
       <a href="index.html">الرجوع للـCRM</a>
     </header>
     <main>
@@ -270,6 +274,27 @@
           </p>
           <div id="recent"></div>
         </section>
+        <section aria-labelledby="reviewTitle">
+          <h2 id="reviewTitle">معالجة طلبية «خاص التحقق»</h2>
+          <p class="sub">هادشي غير للاستثناءات. الطلبيات الواجدة كتمشي تلقائياً بلا هاد الخطوة. الفحص هنا كيقرا سجل الـCRM فقط، ما كيقلبش فـDigylog وما كيصيفط والو.</p>
+          <div class="entry"><label for="reviewNum">Num ديال الطلبية (ماشي عمود ID)</label>
+            <input id="reviewNum" type="text" inputmode="numeric" maxlength="20" autocomplete="off" /></div>
+          <button id="inspect" type="button">شوف سبب التوقف</button>
+          <div id="reviewBox" hidden>
+            <p id="reviewDetail" class="msg" role="status"></p>
+            <p>قلّب فـDigylog بنفس <bdi>Num</bdi> فالحساب والمتجر الصحيحين، بلا فلتر الحالة ولا التاريخ. إلا لقيتيها، خُد Tracking ديال نفس Num وحطّو فالسطر الأصلي. <b>ما تعاودش إرسالها.</b></p>
+            <div id="absentBox" hidden>
+              <p>غير إلا تأكدتي أنها ما كايناش: راجع العنوان ورقم الزبون الحقيقي فالـCRM. من بعد أي تصحيح عاود «شوف سبب التوقف». هادي محاولة وحدة لنفس Num ونفس المتجر، بلا BL.</p>
+              <label class="check"><input id="absent" type="checkbox" /> قلبت بنفسي فـDigylog وتأكدت أن هاد Num غير موجود فحتى حالة.</label>
+              <label for="confirmNum">كتب نفس Num باش تأكّد الطلبية المقصودة</label>
+              <input id="confirmNum" type="text" inputmode="numeric" maxlength="20" autocomplete="off" />
+              <label for="recoveryOwner">كود التفعيل الخاص (نفس كود ZIP)</label>
+              <input id="recoveryOwner" type="password" maxlength="256" autocomplete="off" />
+              <div class="btns"><button id="recover" type="button" disabled>محاولة واحدة لهاد الطلبية فقط</button></div>
+            </div>
+          </div>
+          <p id="reviewMsg" class="msg" role="status" hidden></p>
+        </section>
       </div>
     </main>
     <script>
@@ -279,8 +304,13 @@
           $ = (id) => document.getElementById(id);
         let revision = '',
           adminId = null,
-          busy = false, pumpTimer = 0;
+          busy = false, pumpTimer = 0, inspected = null;
         const errors = {
+          'bad-num': 'دخل Num كامل بالأرقام من آخر نتائج المزامنة.',
+          'check-required': 'خاص التأكد من عدم وجود الطلبية فـDigylog وكتابة نفس Num.',
+          'stale-review': 'تبدّلات الطلبية من بعد الفحص. عاود «شوف سبب التوقف» وتأكد من المعطيات.',
+          'queue-save': 'ما تحفّظاتش المعالجة فالـCRM. ما تعاودش إنشاء الطلبية يدوياً.',
+          'result-save': 'نتيجة المحاولة ما تأكداتش فالـCRM. تحقق من نفس Num فـDigylog؛ ما تعاودش الإرسال.',
           token: 'الاتصال ديال CRM مرفوض. دخل من نفس رابط CRM.',
           'admin-required': 'هاد الصفحة غير للأدمين. دخل بحساب الأدمين من نفس CRM.',
           'scope-required': 'فعّل من صفحة Digylog v3 باش توافق على مزامنة الحالية والجديدة.',
@@ -302,6 +332,7 @@
           'stale-settings': 'تبدّلات الإعدادات من جهاز آخر. حدّث الصفحة قبل الحفظ.',
         };
         function explain(j) {
+          if (j.err === 'review-locked') return reviewGate(j.gate);
           if (j.err === 'missing-stores')
             return 'ما لقيناش هاد المتاجر فالحساب بنفس الكتابة: ' + (j.missing || []).join('، ');
           if (j.err === 'network-mismatch')
@@ -328,11 +359,12 @@
           el.hidden = false;
         }
         function labelReason(r) {
+          if (typeof r !== 'string') return '';
           if (r === 'unmapped' || r === 'inactive-agent') return 'راجع ربط الوكيلة والمتجر';
           if (r === 'ambiguous-num') return 'رقم CRM ناقص ولا مكرّر';
           if (r === 'unverified-save') return 'حفظ من نسخة قديمة أو من حساب غير مطابق؛ راجع الطلبية';
           if (r === 'editing') return 'ملي تسالي الكتابة وتخرج من الخانة غادي تتسجّل';
-          if (r === 'bad-phone') return 'راجع رقم الهاتف';
+          if (r === 'bad-phone') return 'صحّح رقم الزبون فنفس الطلبية: بعد تحويل +212، خاص 10 أرقام تبدأ بـ05 أو 06 أو 07 أو 08.';
           if (r.startsWith('missing-') || r.startsWith('invalid-')) {
             const field = {nom:'الاسم', telephone:'الهاتف', ville:'المدينة', adresse:'العنوان', produit:'المنتوج', qte:'الكمية', prix:'الثمن', originLead:'ORIGIN LEAD'}[r.split('-')[1]];
             return field ? 'راجع ' + field : 'راجع معلومات الشحن';
@@ -343,11 +375,22 @@
           if (r === 'tracking-conflict') return 'تعارض رقم التتبع';
           if (r === 'http-401' || r === 'http-403') return 'Digylog رفض صلاحية إنشاء الطلبية. راجع صلاحيات Jeton API';
           if (r === 'http-409') return 'ممكن هاد الرقم يكون مسجّل من قبل. قارن Num فـDigylog';
-          if (r === 'prior-attempt' || r === 'unverified' || r === 'transport') return 'قارن Num فـDigylog';
+          const reasons = {
+            'prior-attempt':'كاين أثر محاولة سابقة بلا نتيجة مؤكدة؛ ما تعاودش الإرسال قبل البحث بنفس Num.',
+            'unverified':'الجواب ما أكّدش Num وTracking مطابقين. السبب المفصّل ديال الجواب القديم ما تسجّلش.',
+            'transport':'ما وصلش جواب كامل من Digylog. ممكن تكون تسجلات رغم انقطاع الاتصال.',
+            'invalid-reply':'جواب Digylog ما تقراش. التسجيل غير مؤكّد.', 'no-num':'الجواب ما فيهش Num ديال الطلبية.',
+            'different-num':'Num فالجواب ما كيطابقش الطلبية.', 'no-tracking':'الجواب ما فيهش Tracking صالح ومطابق.',
+            'conflicting-tracking':'كاين تعارض بين أرقام Tracking فالجواب.', 'carrier-rejected':'Digylog رجّع خطأ، بلا حقل محدد مؤكد.',
+            'recovery-reserved':'المحاولة الاستثنائية تحجزات، بلا نتيجة نهائية. ما غاديش يتعاود الإرسال.'
+          };
+          if (reasons[r]) return reasons[r];
+          if (r.startsWith('rejected-')) return 'Digylog رجّع خطأ فـ' + r.slice(9) + '؛ راجع هاد الخانة.';
           return r;
         }
         function render(j) {
-          if (j.routingVersion !== 3) throw new Error('باقي خدام api.php القديم. عوّض الملفات الثلاثة من نفس ZIP فالمجلد ديال CRM وعاود تحميل الصفحة.');
+          if (j.routingVersion !== 3) throw new Error('هاد التحديث ديال المعالجة خاص بالـCRM اللي فيه مزامنة v3. راجع نسخة التركيب قبل أي تغيير.');
+          if (j.reviewVersion !== 1) throw new Error('صفحة المعالجة كتحتاج api.php ديال v3.2 فالمجلد نفسه. ما تعاودش التفعيل.');
           revision = j.revision;
           $('pause').hidden = !j.enabled;
           $('network').value = j.network;
@@ -408,11 +451,55 @@
                 ' | ' + (names[r.state] || r.state) + (r.reason ? ' · ' + labelReason(r.reason) : ''),
               ),
             );
+            if (r.state === 'review') {
+              const check = document.createElement('button');check.type='button';check.textContent='تفاصيل التحقق';
+              check.onclick=()=>{if (!busy) { $('reviewNum').value=r.id; inspect(); }};el.append(check);
+            }
             log.append(el);
           }
           clearTimeout(pumpTimer);
           if (j.enabled && j.counts.queued && !['http-401','http-403','key-changed','private-dir'].includes(j.hold)) pumpTimer = setTimeout(pump, j.hold ? 30000 : 950);
         }
+        function reviewGate(g) {
+          const gates={
+            'check-absence':'ما كاين حتى إرسال تلقائي ثاني لهاد Num. المعالجة ممكنة غير من بعد ما تتأكد أنه غير موجود فـDigylog.',
+            'not-in-review':'ما كايناش طلبية بهاد Num فحالة «خاص التحقق».', 'no-matching-receipt':'ما كاينش وصل مطابق لهاد المحاولة. ما غاديش نصيفطها من جديد.',
+            'conflict-no-retry':'كاين تعارض أو دليل تسجيل سابق. حلّ التعارض مع Digylog، بلا إعادة الإرسال.',
+            'recovery-used':'المحاولة الاستثنائية سبق تستعملات. تحقق من النتيجة فـDigylog؛ ما غاديش يتعاود الإرسال.',
+            'route-changed':'ما قدرناش نثبتو نفس حساب وشبكة المحاولة الأولى. ما غاديش نخاطرو بإرسال لمتجر آخر.',
+            'paused-or-held':'المزامنة موقوفة أو كاين مشكل فالحساب. راجع حالة الاتصال فوق.',
+            'wait-for-index':'تسنّى جوج دقايق من المحاولة قبل ما تراجع ظهور Num فـDigylog وعاود الفحص.'
+          };
+          return gates[g] || labelReason(g);
+        }
+        function clearReview() {
+          inspected=null;$('reviewBox').hidden=true;$('absentBox').hidden=true;$('absent').checked=false;
+          $('confirmNum').value='';$('recoveryOwner').value='';$('recover').disabled=true;
+        }
+        function canRecover() {
+          return !busy && inspected?.gate==='check-absence' && $('reviewNum').value.trim()===inspected.id &&
+            $('absent').checked && $('confirmNum').value.trim()===inspected.id && !!$('recoveryOwner').value.trim();
+        }
+        async function inspect() {
+          if (busy) return;const id=$('reviewNum').value.trim();clearReview();$('reviewMsg').hidden=true;controls(true);
+          try {
+            const {detail:d}=await call('inspect',{orderId:id}); if ($('reviewNum').value.trim()!==id) return;
+            inspected=d;$('reviewDetail').textContent=[d.id,d.agent,d.store,d.reason&&labelReason(d.reason),d.http>0?'HTTP '+d.http:'',reviewGate(d.gate)].filter(Boolean).join(' · ');
+            $('absentBox').hidden=d.gate!=='check-absence';$('reviewBox').hidden=false;$('reviewBox').scrollIntoView({block:'nearest'});
+          } catch(e){say($('reviewMsg'),e.message,false);} finally{controls(false);}
+        }
+        async function recover() {
+          if (!canRecover()) return;const d=inspected;controls(true);
+          const request={orderId:d.id,proof:d.proof,revision,confirmNum:$('confirmNum').value.trim(),checkedAbsent:$('absent').checked,ownerCode:$('recoveryOwner').value.trim()};
+          clearReview();say($('reviewMsg'),'كنعالج غير هاد Num…',true);
+          try {
+            const r=await call('recover-absent',request);
+            const ok=r.state==='created';say($('reviewMsg'),ok?'تسجلات وتأكد Tracking فنفس سطر CRM.':'المحاولة ما تأكداتش: '+labelReason(r.reason)+'. ما كايناش محاولة ثانية.',ok);
+            renderActivity(await call('get'));
+          } catch(e){say($('reviewMsg'),e.message,false);} finally{controls(false);}
+        }
+        $('reviewNum').oninput=clearReview;$('inspect').onclick=inspect;$('recover').onclick=recover;
+        for (const id of ['absent','confirmNum','recoveryOwner']) $(id).oninput=()=>{$('recover').disabled=!canRecover();};
         async function pump() {
           if (busy || document.hidden) { pumpTimer = setTimeout(pump, 2500); return; }
           const rev = revision;
@@ -424,7 +511,8 @@
         }
         function controls(on) {
           busy = on;
-          for (const id of ['test', 'enable', 'pause', 'refresh']) $(id).disabled = on;
+          for (const id of ['test', 'enable', 'pause', 'refresh', 'inspect']) $(id).disabled = on;
+          $('recover').disabled=!canRecover();
         }
         async function act(op) {
           if (busy) return;

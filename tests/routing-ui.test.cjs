@@ -7,6 +7,24 @@ const {chromium,devices}=require('playwright-core');
 const path=require('node:path');
 const origin='https://crm.example.test', orderKey='paraveda_orders_v5';
 
+async function openCrm(browser,php,files,posts,errors,outside,role,mobile=false){
+  const ctx=await browser.newContext({...mobile?devices['Pixel 5']:{viewport:{width:1350,height:900}},serviceWorkers:'block',reducedMotion:'reduce'});
+  const p=await ctx.newPage();p.setDefaultTimeout(10000);p.on('pageerror',err=>errors.push(err.message));
+  await p.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url());if(url.origin!==origin){outside.push(url.origin);return route.abort()}
+    if(url.pathname==='/app/api.php'){
+      const h=req.headers(),headers={};for(const k of ['content-type','x-sync-token','if-none-match','sec-fetch-site'])if(h[k])headers[k]=h[k];
+      if(req.method()==='POST')posts.push(req.postDataJSON());
+      const r=await php.run({scriptPath:'/demo/api.php',relativeUri:'/api.php'+url.search,method:req.method(),headers,...(req.postData()?{body:Buffer.from(req.postData())}:{})});
+      const sh={};for(const k of ['content-type','etag','x-crm-time','x-crm-date','x-pv-digylog'])if(r.headers[k]?.[0])sh[k]=r.headers[k][0];
+      return route.fulfill({status:r.httpStatusCode,headers:sh,body:Buffer.from(r.bytes)});
+    }
+    const data=files.get(url.pathname);if(!data)return route.fulfill({status:404,body:''});
+    return route.fulfill({contentType:/\.js$/.test(url.pathname)?'text/javascript':/\.css$/.test(url.pathname)?'text/css':'text/html; charset=utf-8',body:data});
+  });
+  await p.goto(origin+'/app/?demo='+role);return p;
+}
+
 test('owner enables once: 18 existing confirmations sync untouched; phone completion, Origin Lead, draft and replay route once',async t=>{
   const {createDemo}=await import('../preview/runtime.mjs');
   const {php,files}=await createDemo();const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined});
@@ -27,23 +45,7 @@ test('owner enables once: 18 existing confirmations sync untouched; phone comple
   target.adresse=''; // Confirmé first, final shipping field saved later without retoggling status.
   php.writeFile('/demo/crm_data.json',JSON.stringify(seed));
   const posts=[],errors=[],outside=[];
-  async function open(role,mobile=false){
-    const ctx=await browser.newContext({...mobile?devices['Pixel 5']:{viewport:{width:1350,height:900}},serviceWorkers:'block',reducedMotion:'reduce'});
-    const p=await ctx.newPage();p.setDefaultTimeout(10000);p.on('pageerror',err=>errors.push(err.message));
-    await p.route('**/*',async route=>{
-      const req=route.request(),url=new URL(req.url());if(url.origin!==origin){outside.push(url.origin);return route.abort()}
-      if(url.pathname==='/app/api.php'){
-        const h=req.headers(),headers={};for(const k of ['content-type','x-sync-token','if-none-match','sec-fetch-site'])if(h[k])headers[k]=h[k];
-        if(req.method()==='POST')posts.push(req.postDataJSON());
-        const r=await php.run({scriptPath:'/demo/api.php',relativeUri:'/api.php'+url.search,method:req.method(),headers,...(req.postData()?{body:Buffer.from(req.postData())}:{})});
-        const sh={};for(const k of ['content-type','etag','x-crm-time','x-crm-date','x-pv-digylog'])if(r.headers[k]?.[0])sh[k]=r.headers[k][0];
-        return route.fulfill({status:r.httpStatusCode,headers:sh,body:Buffer.from(r.bytes)});
-      }
-      const data=files.get(url.pathname);if(!data)return route.fulfill({status:404,body:''});
-      return route.fulfill({contentType:/\.js$/.test(url.pathname)?'text/javascript':/\.css$/.test(url.pathname)?'text/css':'text/html; charset=utf-8',body:data});
-    });
-    await p.goto(origin+'/app/?demo='+role);return p;
-  }
+  const open=(role,mobile=false)=>openCrm(browser,php,files,posts,errors,outside,role,mobile);
   const admin=await open('admin');await admin.getByRole('link',{name:'Digylog',exact:true}).click();
   for(const [name,store] of Object.entries(stores)){
     await admin.getByRole('textbox',{name:'Boutique · '+name,exact:true}).waitFor();assert.equal(await admin.getByRole('textbox',{name:'Boutique · '+name,exact:true}).inputValue(),store);
@@ -95,4 +97,38 @@ test('owner enables once: 18 existing confirmations sync untouched; phone comple
   assert.equal(await syncedRow.locator('td[data-field="statut"] select').inputValue(),'Confirmé');
   await tracking.click();await admin.getByRole('dialog').getByText('Non envoyée',{exact:true}).first().waitFor();
   assert.deepEqual(outside,[]);assert.deepEqual(errors,[]);
+});
+
+test('desktop + Ligne for imane: 01 test prefix waits without reserving; correction auto-submits; owner can resolve an exceptional absent Num without re-enabling',async t=>{
+  const {createDemo}=await import('../preview/runtime.mjs');const {php,files}=await createDemo();
+  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined});t.after(async()=>{await browser.close();php.exit()});
+  files.set('/app/digylog-admin.html',Buffer.from(readFileSync(path.join(__dirname,'../digylog-routing/admin.html'),'utf8').replace('__PV_SYNC__','paraveda-preview-only')));
+  const read=n=>JSON.parse(php.readFileAsText('/demo/'+n)),put=(n,v)=>php.writeFile('/demo/'+n,JSON.stringify(v));
+  const seed=read('crm_data.json'),store='Slim-Bio-IM';seed.paraveda_agent_names_v1.d.push('imane');seed.paraveda_villes_v2.d.push({nom:'Agadir',prix:20});
+  for(const o of seed[orderKey].d)if(!o.tracking&&!o.livraison)o.statut='Appel-1';put('crm_data.json',seed);
+  const mock=read('.demo-routing.json');mock['/stores'][1].push({name:store});mock.reply=[422,{errors:{'orders.0.address':['private validation details']}}];put('.demo-routing.json',mock);
+  const posts=[],errors=[],outside=[];const page=await openCrm(browser,php,files,posts,errors,outside,'admin');const settings=()=>page.getByRole('link',{name:'Digylog',exact:true}).click();
+  await settings();await page.getByRole('textbox',{name:'Boutique · imane'}).fill(store);await page.locator('#owner').fill('preview-owner-code-only');await page.locator('#enable').click();await page.getByText('التلقائي خدام',{exact:true}).waitFor();
+  const sealed=php.readFileAsText('/demo/.pv-digylog-config.php');await page.getByRole('link',{name:'الرجوع للـCRM'}).click();await page.getByTitle('إضافة سطر جديد',{exact:true}).click();
+  const label='Grid recovery fixture',rowWith=name=>page.locator('tr[data-fill-idx]').filter({has:page.locator(`td[data-field="nom"] input[value="${name}"]`)});
+  await rowWith('').locator('td[data-field="nom"] input').fill(label);const row=rowWith(label),field=(k,tag)=>row.locator(`td[data-field="${k}"] ${tag}`);
+  const saved=pred=>page.waitForResponse(r=>r.request().method()==='POST'&&r.request().postDataJSON().key===orderKey&&r.request().postDataJSON().d.some(o=>o.nom===label&&pred(o)));
+  await field('telephone','input').fill('0100000000');await row.locator('input[title*="المدينة"]').first().fill('Agadir');await field('adresse','input').fill('Demo address');
+  await field('produit','select').selectOption('Carnet Démo');await field('prix','input').fill('220');await field('agent','select').selectOption('imane');await field('originLead','select').selectOption('Leader');
+  let ack=saved(o=>o.statut==='Confirmé');await field('statut','select').selectOption('Confirmé');assert.equal((await ack).status(),200);
+  const current=()=>read('crm_data.json')[orderKey].d.find(o=>o.nom===label);assert.equal(current()._pvRoute.reason,'bad-phone');assert.ok(!php.fileExists('/demo/.demo-attempts.json'));
+  ack=saved(o=>o.telephone==='0600000000');await field('telephone','input').fill('0600000000');await field('telephone','input').press('Tab');assert.equal((await ack).status(),200);
+  // Depending on debouncing, the first write may be the typing ACK or the done ACK.
+  if (!php.fileExists('/demo/.demo-attempts.json')) await page.waitForResponse(r=>r.request().method()==='POST'&&r.request().postDataJSON().digylogConfirm?.[current().id]?.input==='done');
+  assert.equal(current()._pvRoute.reason,'rejected-address');const id=String(current().id);assert.match(id,/^\d{16}$/);
+  ack=saved(o=>o.adresse==='Corrected demo address');await field('adresse','input').fill('Corrected demo address');await field('adresse','input').press('Tab');assert.equal((await ack).status(),200);
+  assert.equal(read('.demo-attempts.json').length,1);mock.expectRow={[id]:{address:'Corrected demo address'}};
+  const db=read('crm_data.json');db[orderKey].d.find(o=>String(o.id)===id)._pvRoute.at-=180000;put('crm_data.json',db);
+  await settings();await page.getByRole('button',{name:'تفاصيل التحقق',exact:true}).click();await page.locator('#absentBox').waitFor();
+  assert.equal(await page.locator('#reviewNum').inputValue(),id);assert.match(await page.locator('#reviewDetail').innerText(),/HTTP 422/);assert.match(await page.locator('#reviewDetail').innerText(),/address/);
+  assert.ok(!((await page.locator('main').innerText()).includes('private validation details')));assert.equal(await page.locator('#recover').isEnabled(),false);
+  await page.locator('#absent').check();await page.locator('#confirmNum').fill('1');await page.locator('#recoveryOwner').fill('preview-owner-code-only');assert.equal(await page.locator('#recover').isEnabled(),false);
+  delete mock.reply;put('.demo-routing.json',mock);await page.locator('#confirmNum').fill(id);await page.locator('#recover').click();await page.locator('#reviewMsg').getByText(/تسجلات وتأكد Tracking/).waitFor();
+  assert.equal(current().tracking,'DEMO-NEW-'+id);assert.equal(current().livraison,'Expédier vers');assert.equal(php.readFileAsText('/demo/.pv-digylog-config.php'),sealed);
+  assert.deepEqual(read('.demo-attempts.json').map(a=>[a.num,a.store,a.status,a.checkDuplicate]),[[id,store,0,1],[id,store,0,1]]);assert.deepEqual(errors,[]);assert.deepEqual(outside,[]);
 });

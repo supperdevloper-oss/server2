@@ -83,6 +83,7 @@ def main():
         # Disable secret entry in the shared demonstration; the owner code and carrier are fictional.
         admin = route_admin(KEY).replace('<h1>','<p class="msg">معاينة فقط: الحساب والمفتاح تجريبيين. ما تدخل حتى سر حقيقي.</p><h1>')
         admin = replace_exact(admin, "$('jeton').disabled = j.envToken;", "$('owner').value='preview-owner-code-only';$('owner').readOnly=true;$('jeton').disabled=true;")
+        admin = replace_exact(admin, 'inspected=d;', "inspected=d;$('recoveryOwner').value='preview-owner-code-only';$('recoveryOwner').readOnly=true;")
         assets['digylog-admin.html'] = admin.encode()
         assets['pv-cache-guard.js'] = js('pv-cache-guard.js').encode()
         assets['index.html'] = preview_index(read('index.html').decode()).encode()

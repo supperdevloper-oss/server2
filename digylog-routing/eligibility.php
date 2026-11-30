@@ -34,7 +34,12 @@ function pv_route_missing($o) {
   foreach (['nom','telephone','ville','adresse','produit','qte','prix','originLead'] as $f)
     if (!isset($o[$f]) || !is_scalar($o[$f]) || pv_route_blank($o[$f])) return 'missing-'.$f;
   foreach (['nom','ville','adresse','produit','originLead'] as $f) if (!is_string($o[$f])) return 'invalid-'.$f;
-  return crm_dl_order_missing(pv_route_shipping($o));
+  $shipping=pv_route_shipping($o);
+  // The existing Morocco sender specifies 05/06/07/08. Its generic length
+  // check alone also accepts test values like 01xxxxxxxx. Wait for correction
+  // before reserving a Num; don't infer anything about an older carrier reply.
+  if (!preg_match('/^0[5-8][0-9]{8}$/D',crm_dl_phone($shipping['telephone']))) return 'bad-phone';
+  return crm_dl_order_missing($shipping);
 }
 function pv_route_signature($o) {
   $values=[]; foreach (PV_ROUTE_FIELDS as $f) $values[]=is_scalar($o[$f] ?? null)?trim((string)$o[$f]):'';

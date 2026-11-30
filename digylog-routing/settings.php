@@ -119,15 +119,25 @@ function pv_route_admin($b) {
     }
     usort($recent,function($a,$b){return $b['at']<=>$a['at'];});
     $proposed=$cfg; foreach ($roster as $k=>$r) $proposed['stores'][$k]=$r['store'];
-    crm_out(['ok'=>true,'routingVersion'=>3,'agents'=>array_values($roster),'enabled'=>pv_route_epoch($cfg)!=='off',
+    crm_out(['ok'=>true,'routingVersion'=>3,'reviewVersion'=>1,'agents'=>array_values($roster),'enabled'=>pv_route_epoch($cfg)!=='off',
       'counts'=>pv_route_counts($data,$proposed,$roster),'hold'=>pv_route_hold($cfg),
       'revision'=>$cfg['revision'] ?? '', 'network'=>(int)($cfg['network'] ?? pv_route_legacy()['network'] ?? 1),
       'hasToken'=>pv_route_token($cfg)!=='', 'envToken'=>trim((string)getenv('DIGYLOG_API_TOKEN'))!=='', 'recent'=>array_slice($recent,0,30)]);
   }
-  if (!in_array($op,['test','enable','pause'],true)) crm_out(['ok'=>false,'err'=>'unknown-op'],400);
+  if ($op==='inspect' || $op==='recover-absent') {
+    $id=pv_route_id(['id'=>$b['orderId'] ?? null]); if ($id==='') crm_out(['ok'=>false,'err'=>'bad-num'],400);
+    if ($op==='inspect') {
+      list($detail,)=pv_route_review_context($id,$data,$cfg,pv_route_storage());
+      crm_out(['ok'=>true,'detail'=>$detail]); // never include the private receipt, payload or token
+    }
+  }
+  if (!in_array($op,['test','enable','pause','recover-absent'],true)) crm_out(['ok'=>false,'err'=>'unknown-op'],400);
   $code=pv_route_text($b['ownerCode'] ?? '',256);
   if ($code==='' || !hash_equals(PV_ROUTE_OWNER_SHA256,hash('sha256',$code))) crm_out(['ok'=>false,'err'=>'owner-code'],403);
   if (($b['revision'] ?? null)!==($cfg['revision'] ?? '')) crm_out(['ok'=>false,'err'=>'stale-settings'],409);
+  if ($op==='recover-absent') {
+    $r=pv_route_recover_absent($b,$id); crm_out($r,$r['ok']?200:409);
+  }
   if ($op==='enable' && ($b['scope'] ?? '')!==PV_ROUTE_SCOPE) crm_out(['ok'=>false,'err'=>'scope-required'],422);
   if ($op!=='pause') {
     $network=filter_var($b['network'] ?? 0,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);
