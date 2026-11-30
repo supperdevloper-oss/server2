@@ -26,7 +26,7 @@ const server=createServer(async (req,res)=>{
     inFlight++;
     try {
       // No webhooks, push subscriptions, restores, real carrier calls, etc.
-      for(const k of url.searchParams.keys())if(url.searchParams.getAll(k).length!==1||!['_','t','token','action','export'].includes(k))return sendError(res,400,'preview-query');
+      for(const k of url.searchParams.keys())if(url.searchParams.getAll(k).length!==1||!['_','t','token','action','export','tracking-fill'].includes(k))return sendError(res,400,'preview-query');
       if(url.searchParams.has('action')&&url.searchParams.get('action')!=='boutique_names')return sendError(res,400,'preview-action');
       if(url.searchParams.has('export')&&!['adspend','perf','orders','version'].includes(url.searchParams.get('export')))return sendError(res,400,'preview-export');
       let body;

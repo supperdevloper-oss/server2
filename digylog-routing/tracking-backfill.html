@@ -1,0 +1,22 @@
+<section id="trackingFill" hidden aria-labelledby="fillTitle">
+  <h2 id="fillTitle">1 · منين ناخدو الأرقام؟</h2>
+  <p>الفحص كيقلب فالوصولات المؤكدة ديال هاد الـCRM كامل. للقديم اللي ما عندوش وصل، خذ من <b>نفس حساب Digylog</b> لائحة الطلبيات ديال هاد الـCRM بجميع الحالات والفترات، فيها <bdi>Num</bdi> و<bdi>Tracking</bdi> فنفس السطر. إلا ما عندكش اللائحة، تقدر تفحص الوصولات بوحدها.</p>
+  <p class="sub">اختار CSV الأصلي، أو لصق العمودين مع العناوين من لائحتك. إلا كانت العناوين مختلفة، سمّي عمود المرجع الأصلي Num وعمود رقم التتبّع Tracking بلا ما تبدّل السطور. Num هو المرجع اللي تسجلات به الطلبية، ماشي ID اللي كيتعاود فالجدول. خلّي الأرقام كنص: Excel يقدر يقرّب Num الطويل أو يحيد الصفر من الأول. إلا كان الملف XLSX نسخ العمودين غير إلا كانوا محفوظين كنص كامل. ما ترتّبش عمود بلا الآخر.</p>
+  <div class="entry"><label for="fillFile">ملف من Digylog (اختياري) · CSV / TSV</label><input id="fillFile" type="file" accept=".csv,.tsv,.txt" /></div>
+  <div class="entry"><label for="fillText">أو لصق اللائحة هنا</label><textarea id="fillText" dir="ltr" rows="3" spellcheck="false" placeholder="Num;Tracking"></textarea></div>
+  <small>الملف كيتقرا فالمتصفح. غير Num وTracking والمتجر إلا كان، كيمشيو للـCRM ديالك. ما تلصق لا كلمات السر لا الملف فالشات.</small>
+  <div class="entry"><label for="fillOwner">كود المالك (نفس كود ZIP)</label><input type="password" id="fillOwner" maxlength="256" autocomplete="off" /></div>
+  <button id="fillScan" type="button" class="primary">فحص بلا حفظ</button>
+  <p id="fillMsg" class="msg" role="status" hidden></p>
+  <div id="fillResult" hidden>
+    <h2>2 · راجع المطابقة</h2>
+    <p id="fillCounts" class="msg"></p>
+    <button id="fillMissing" type="button" disabled>نزّل Num اللي بلا مصدر (.txt)</button>
+    <p class="sub">تقدر تطلب من المسؤول على حساب Digylog أو من الدعم يرجّع لك لائحة فيها هاد الـNum وTracking ديال كل واحد. ما كاين لا أسماء لا تليفونات فهاد الملف.</p>
+    <label for="fillFilter">عرض النتائج</label><select id="fillFilter"><option value="all">الكل</option><option value="ready">جاهزة للحفظ</option><option value="missing">بلا مصدر</option><option value="review">للمراجعة</option><option value="already">مسجّلة من قبل</option></select>
+    <div class="fill-scroll"><table><thead><tr><th>Num</th><th>Tracking</th><th>المصدر</th><th>النتيجة</th></tr></thead><tbody id="fillRows"></tbody></table></div>
+    <div class="btns"><button id="fillPrev" type="button">السابق</button><span id="fillPage"></span><button id="fillNext" type="button">التالي</button></div>
+    <label class="check"><input id="fillConfirm" type="checkbox" /> راجعت المطابقات. اللائحة ديال نفس الحساب وفيها Num الأصلي. موافق نعمّر غير خانات Tracking الخاوية الجاهزة.</label>
+    <button id="fillApply" type="button" class="primary" disabled>حفظ المطابقات فقط</button>
+  </div>
+</section>

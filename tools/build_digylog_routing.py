@@ -74,12 +74,16 @@ def route_api(api, owner_code):
     # browser's credentials, the owner verifier, or any secret from the old dump.
     seal_key = hmac.digest(owner_code.encode(), b'paraveda/route-storage/v2', 'sha256').hex()
     storage = patch((SRC / 'storage.php').read_text(), '__PV_SEAL_KEY__', seal_key)
-    fragments = '\n'.join(f.removeprefix('<?php\n') for f in [storage, (SRC / 'eligibility.php').read_text(), settings, (SRC / 'confirmations.php').read_text(), (SRC / 'recovery.php').read_text()])
+    fragments = '\n'.join(f.removeprefix('<?php\n') for f in [storage, (SRC / 'eligibility.php').read_text(), settings, (SRC / 'confirmations.php').read_text(), (SRC / 'recovery.php').read_text(), (SRC / 'tracking-backfill.php').read_text()])
     api = replace_section(api, 'function pv_view_token() {', 'function pv_view_get($path, $token)',
                           fragments + '\nfunction pv_view_token() { return pv_route_token(pv_route_cfg()); }\n\n')
     api = patch(api, '// Only the authenticated read-only status viewer is enabled for Digylog.', '''// New owner settings and committed confirmation jobs only. Legacy bulk/cron/hook paths stay off.
     if ($a === 'digylog_route_settings') pv_route_admin($b);
     if ($a === 'digylog_route_work') { pv_route_guard(); crm_out(pv_route_work()); }''')
+    # A first-ever API visit can otherwise run the donor's one-time price
+    # migrations even for a dry run. Isolate this endpoint before either call.
+    api = patch(api, '\ncrm_city_delivery_price_cut_once();',
+                "\nif (isset($_GET['tracking-fill'])) pv_fill_dispatch();\ncrm_city_delivery_price_cut_once();")
     # Existing Boutique cells/exports keep their local read contract, now reflecting the
     # same explicit assignments. Leave historical non-roster labels and all UI intact.
     api = patch(api, "    crm_out(array('ok'=>true, 'stores'=>$stores));", """    $routes=pv_route_roster(crm_read_raw(),pv_route_cfg());
@@ -105,6 +109,15 @@ def route_api(api, owner_code):
                 '  static $cache = null;\n  if ($force) $cache=null;\n  if (!$force && $cache !== null)')
     api = patch(api, '  $data = crm_read_raw(true);\n  $prevT = isset($data[$k]',
                 '  unset($__cur0,$cur);\n  $data = crm_read_raw(true);\n  $prevT = isset($data[$k]')
+    # The entire export is being checked (no independently-committed chunks).
+    # Identical primary/mirror bytes need only one decoded row set. Still
+    # run ALL per-key/user/tombstone merge rules; a different mirror is read
+    # normally. Never equate snapshots by size alone or skip the journal.
+    api = patch(api, '  if (!is_array($j)) {\n    // corrupted/missing main file',
+                '  if (!is_array($j)) {\n    unset($s);\n    // corrupted/missing main file')
+    api = patch(api, '    $m = json_decode((string)@file_get_contents($MIRROR_FILE), true);',
+                '    $mb=@file_get_contents($MIRROR_FILE); $same=isset($s) && is_string($mb) && $mb===$s;\n'
+                '    unset($s); $m=$same ? $j : json_decode((string)$mb,true); unset($mb);')
     api = patch(api, '  return crm_journal_replay(crm_migrate_keys($j));',
                 '  unset($m,$s,$mv);\n  return crm_journal_replay(crm_migrate_keys($j));')
     api = patch(api, "  if ($fh) @flock($fh, LOCK_EX);\n\n  // PERF v3.90:", """  if ($k === 'paraveda_orders_v5') {
@@ -137,6 +150,8 @@ def route_admin(sync):
     if not re.fullmatch(r'[A-Za-z0-9._-]{8,256}', sync):
         raise ValueError('Unsupported deployment setting')
     html = patch((SRC / 'admin.html').read_text(), '/* @pv-device-db */', (ROOT / 'mobile-fix/device-db.js').read_text())
+    html = patch(html, '<!-- @tracking-backfill -->', (SRC / 'tracking-backfill.html').read_text())
+    html = patch(html, '/* @tracking-backfill */', (SRC / 'tracking-backfill.js').read_text())
     return patch(html, '__PV_SYNC__', sync)
 
 

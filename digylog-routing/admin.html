@@ -185,6 +185,11 @@
       .check { display: flex; align-items: start; gap: 8px; margin: 14px 0; }
       .check input { width: auto; margin-top: .55em; }
       #reviewBox { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 8px; }
+      #fillText { width:100%; padding:8px; font:14px/1.4 monospace; }
+      .fill-scroll { overflow:auto; margin-top:12px; }
+      .fill-scroll table { width:100%; border-collapse:collapse; font-size:.9rem; }
+      .fill-scroll :is(td, th) { text-align:start; border-bottom:1px solid var(--line); padding:6px; }
+      #fillLink { color:var(--forest); font-weight:650; }
       [hidden] {
         display: none !important;
       }
@@ -206,16 +211,18 @@
   </head>
   <body>
     <header>
-      <b dir="ltr">Paraveda / Digylog v3.3</b>
+      <b dir="ltr">Paraveda / Digylog v3.4</b>
       <a href="index.html">الرجوع للـCRM</a>
     </header>
     <main>
       <h1>ربط الوكيلات بالمتاجر</h1>
-      <p class="sub">
+      <p id="routeIntro" class="sub">
         كل طلبية منشورة وكاملة وحالتها Confirmé، حتى إلا كانت مسجّلة قبل التفعيل، كتمشي أوتوماتيكياً لمتجر الوكيلة فـ
         <bdi>Digylog → Commandes non envoyées</bdi>
         . ما كيتصايب حتى بون إرسال.
       </p>
+      <a id="fillLink" href="?tracking=1">استرجاع Tracking للطلبيات القديمة (بلا إرسال)</a>
+      <!-- @tracking-backfill -->
       <p id="load" class="msg" role="status">كنقرا الإعدادات ديال هاد الهوست…</p>
       <div id="app" hidden>
         <section>
@@ -307,6 +314,12 @@
           adminId = null,
           busy = false, pumpTimer = 0, inspected = null;
         const errors = {
+          'fill-input': 'راجع العمودين؛ الحد 10 000 سطر من اللائحة فالفحص الواحد.',
+          'fill-confirm': 'راجع المطابقات وأكّد حفظ الخانات الخاوية فقط.',
+          'stale-fill': 'تبدلات الداتا أو فات وقت المعاينة. ما طبقناش هاد المعاينة.',
+          'snapshot-missing': 'نسخة الطلبيات ما تقراتش كاملة.',
+          'fill-save': 'الحفظ ما تأكدش فالهوست.',
+          'crm-busy': 'الـCRM مشغول. عاود الفحص من بعد.',
           'bad-num': 'دخل Num كامل بالأرقام من آخر نتائج المزامنة.',
           'check-required': 'خاص التأكد من عدم وجود الطلبية فـDigylog وكتابة نفس Num.',
           'stale-review': 'تبدّلات الطلبية من بعد الفحص. عاود «شوف سبب التوقف» وتأكد من المعطيات.',
@@ -344,7 +357,8 @@
           return errors[j.err] || 'تعذّر الاتصال أو هاد نسخة API ماشي مطابقة. ما تأكد حتى تغيير.';
         }
         async function call(op, extra = {}) {
-          const r = await fetch('api.php', {
+          const url = ['tracking-preview','tracking-apply'].includes(op) ? 'api.php?tracking-fill=1' : 'api.php';
+          const r = await fetch(url, {
             method: 'POST',
             cache: 'no-store',
             credentials: 'same-origin',
@@ -352,6 +366,7 @@
             body: JSON.stringify(op === 'work' ? {action:'digylog_route_work'} : { action:'digylog_route_settings', op, adminId, ...extra }),
           });
           const j = await r.json();
+          if (url!=='api.php' && (j?.err==='unknown-op' || j?.skipped)) throw new Error('هاد الأداة كتحتاج api.php ديال v3.4 فنفس المجلد. ما تعاودش التفعيل.');
           if (!r.ok || j.ok !== true || j.skipped) throw new Error(explain(j));
           return j;
         }
@@ -462,6 +477,7 @@
           clearTimeout(pumpTimer);
           if (j.enabled && j.counts.queued && !['http-401','http-403','key-changed','private-dir'].includes(j.hold)) pumpTimer = setTimeout(pump, j.hold ? 30000 : 950);
         }
+        /* @tracking-backfill */
         function reviewGate(g) {
           const gates={
             'check-absence':'ما كاين حتى إرسال تلقائي ثاني لهاد Num. المعالجة ممكنة غير من بعد ما تتأكد أنه غير موجود فـDigylog.',
@@ -592,6 +608,7 @@
           say($('load'), errors['admin-required'], false);
           return;
         }
+        if (new URLSearchParams(location.search).has('tracking')) { pvOpenTrackingFill(); return; }
         call('get')
           .then(render)
           .catch((e) => say($('load'), e.message, false));

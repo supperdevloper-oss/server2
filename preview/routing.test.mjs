@@ -447,3 +447,92 @@ test('crash after the checked reservation: worker consumes the saved result, not
   f.php.writeFile('/demo/check.php',`<?php ${seal}\n$s=pv_route_sealed_store(__DIR__);$v=pv_route_load($s,pv_route_receipt_path($s,'${id}'));echo json_encode([$v['result']['reason'],$v['recovery']['previous']['reason'],$v['recovery']['previous']['http']]);`);
   assert.deepEqual((await f.php.run({scriptPath:'/demo/check.php'})).json,['recovery-reserved','rejected-city',422]);
 });
+
+const fillOwner='preview-owner-code-only';
+const fillUrl='/api.php?tracking-fill=1';
+const fillCall=(f,op,extra)=>f.run({action:'digylog_route_settings',op,adminId:9001,ownerCode:fillOwner,...extra},H,fillUrl);
+const fillPreview=(f,pairs=[],more={})=>fillCall(f,'tracking-preview',{pairs,...more});
+const fillApply=(f,pairs,view,more={})=>fillCall(f,'tracking-apply',{pairs,proof:view.proof,until:view.until,confirmed:true,...more});
+
+test('tracking backfill: exact text Num↔Tracking across the full CRM, not display ID or row order; only blank, unique live targets change',async t=>{
+  const a='1796000000000111', b='1796000000000112', c='1796000000000113', d='1796000000000114', huge='90071992547409931234';
+  const f=await fixture(t,db=>{db[orders].d=[newRow(a,'Meryam',{livraison:'Livrée',tracking:' — ',dateExp:'2026-08-01',dlSent:1,_f:{prix:17}}),newRow(b,'Meryam'),
+    newRow(c,'Hajar',{tracking:'Keep-00'}),newRow(d,'Hajar'),newRow(huge,'Hajar',{livraison:'Retour'}),newRow(44,'Hajar',{_d:1}),
+    newRow(45,'Hajar',{_del:1,tracking:'GONE-T'}),newRow(5,'Hajar'),newRow(5,'Hajar'),newRow(51,'Hajar'),newRow(52,'Hajar'),newRow(53,'Hajar'),newRow(54,'Hajar'),newRow(55,'Hajar')];});
+  const pairs=[[b,'DUP-01'],[a,'0007-xA'],[huge,'00008'],['1','DUP-01'],[a,'0007-xA'],[c,'DIFFERENT'],['44','PRIVATE-DRAFT'],['45','GONE-T'],['5','T-05'],['51','OLD-51'],['51','NEW-51'],['52','KEEP-00'],['53','BAD-HALF'],['1.8E+15','BAD-HALF'],['54','gone-T'],['55','A-55'],['55','']];
+  const before=f.read('crm_data.json');const r=await fillPreview(f,pairs);assert.equal(r.httpStatusCode,200);const v=r.json;
+  const states=Object.fromEntries(v.items.filter(i=>i[2]!=='invalid').map(i=>[i[0],i[2]]));
+  assert.deepEqual(states,{[a]:'ready',[b]:'conflict',[c]:'existing-conflict',[d]:'missing',[huge]:'ready','44':'excluded','45':'excluded',5:'duplicate-num',51:'conflict',52:'conflict',53:'conflict',54:'conflict',55:'source-check',1:'unknown'});
+  assert.equal(v.counts.ready,2);assert.equal(v.counts.invalid,2);assert.ok(v.items.every(i=>typeof i[0]==='string'));assert.deepEqual(f.read('crm_data.json'),before);assert.deepEqual(f.attempts(),[]);
+  assert.doesNotMatch(JSON.stringify(v),/0600000000|preview-owner-code-only|Fixture|password/);
+  assert.deepEqual((await fillApply(f,pairs,v)).json,{ok:true,written:2});const after=f.read('crm_data.json');
+  for(const [i,o] of before[orders].d.entries()){
+    const updated=after[orders].d[i];if(![a,huge].includes(o.id))assert.deepEqual(updated,o);
+    else {assert.equal(updated.tracking,o.id===a?'0007-xA':'00008');assert.ok(updated._f.tracking>=o._u);assert.deepEqual(updated,{...o,tracking:updated.tracking,_f:{...o._f,tracking:updated._f.tracking},_u:updated._u});}
+  }
+  assert.equal((await fillApply(f,pairs,v)).json.err,'stale-fill');const repeat=(await fillPreview(f,pairs)).json;assert.equal(repeat.counts.ready??0,0);
+  assert.equal((await fillApply(f,pairs,repeat)).json.written,0);assert.deepEqual(f.read('crm_data.json'),after);assert.deepEqual(f.attempts(),[]);assert.equal(await f.epoch(),'off');
+});
+
+test('tracking backfill: no copied Num, placeholder, raw old send log, or another parcel’s alternate tracking is a source',async t=>{
+  const f=await fixture(t,db=>{db[orders].d=[newRow(101,'Meryam'),newRow(102,'Meryam'),newRow(103,'Meryam',{Tracking:'old-07',dlSent:1,dlRes:'{"success":true}'}),newRow(104,'Hajar'),newRow(105,'Hajar'),newRow(106,'Hajar',{dlTracking:'legacy-106'}),newRow(107,'Hajar',{trackingAlt:'old-107'})];});
+  const list=[['101','101'],['102','PENDING'],['104','OLD-07'],['105','00005'],['106','other-106'],['107','OLD-107']];const v=(await fillPreview(f,list)).json;
+  assert.deepEqual(v.counts,{invalid:1,'reference-as-code':1,'source-check':1,missing:1,conflict:1,'legacy-conflict':1,ready:2});assert.equal((await fillApply(f,list,v)).json.written,2);
+  assert.equal(f.row(107).tracking,'OLD-107');for(const id of [101,102,103,104,106])assert.equal(f.row(id).tracking,'');assert.equal(f.row(105).tracking,'00005');assert.deepEqual(f.attempts(),[]);
+});
+
+test('tracking backfill: owner + live admin + same origin, explicit consent, current signed plan and field-level clocks required',async t=>{
+  const f=await fixture(t,db=>{db[orders].d=[newRow(41,'Somia'),newRow(42,'Somia')];});const pairs=[['41','A-041'],['42','A-042']];
+  const api={action:'digylog_route_settings',op:'tracking-preview',adminId:9001,ownerCode:fillOwner,pairs};
+  assert.equal((await f.run(api,{...H,'Sec-Fetch-Site':'cross-site'},fillUrl)).httpStatusCode,403);assert.equal((await f.run(api,{'Content-Type':'application/json'},fillUrl+'&token=paraveda-preview-only')).httpStatusCode,403);
+  assert.equal((await fillPreview(f,pairs,{ownerCode:''})).httpStatusCode,403);assert.equal((await fillPreview(f,pairs,{adminId:9010})).httpStatusCode,403);
+  assert.equal((await fillPreview(f,[[41,'A-041']])).json.err,'fill-input');const v=(await fillPreview(f,pairs)).json;
+  for(const extra of [{confirmed:false},{until:0},{proof:'a'.repeat(64)},{ownerCode:'wrong'},{adminId:9010}])assert.ok((await fillApply(f,pairs,v,extra)).httpStatusCode>=400);
+  assert.equal((await fillApply(f,[['41','SWAPPED'],pairs[1]],v)).json.err,'stale-fill');assert.equal(f.row(41).tracking,'');
+  const old=f.row(41);await f.run(f.post([f.change(f.row(42),{tracking:'MANUAL-42'})],{}));assert.equal((await fillApply(f,pairs,v)).json.err,'stale-fill');assert.equal(f.row(41).tracking,'');
+  const v2=(await fillPreview(f,pairs)).json;assert.equal(v2.counts.ready,1);assert.equal((await fillApply(f,pairs,v2)).json.written,1);
+  await f.run(f.post([f.change(old,{remarques:'Offline memo'})],{}));assert.equal(f.row(41).tracking,'A-041');assert.equal(f.row(41).remarques,'Offline memo');assert.equal(f.row(42).tracking,'MANUAL-42');assert.deepEqual(f.attempts(),[]);
+});
+
+test('tracking backfill: automatically recover only verified, event-bound receipts, no export, no carrier or consent changes even when paused',async t=>{
+  const f=await fixture(t,db=>{db[orders].d=[1,2,3,4].map(i=>newRow(9100+i,'Meryam',{statut:'Confirmé'}));});await f.operate('enable');while((await f.work()).json.worked){};assert.equal(f.attempts().length,4);await f.operate('pause');
+  const cfg=f.php.readFileAsText('/demo/.pv-digylog-config.php'),ledger=f.attempts();const db=f.read('crm_data.json');
+  for(const o of db[orders].d){o.tracking='';o.livraison='Retour';if(o.id===9102)o._pvRoute.event='1'.repeat(24);if(o.id===9103)o.telephone='0700000000';}
+  db[orders].t+=10000;f.put('crm_data.json',db);const v=(await fillPreview(f)).json;assert.deepEqual(v.counts,{ready:2,'receipt-check':2});
+  const bad=(await fillPreview(f,[['9101','OTHER'],['9104','DEMO-NEW-9104','Other store']])).json;assert.equal(bad.counts.ready??0,0);assert.equal(bad.counts.conflict,1);assert.equal(bad.counts['store-check'],1);
+  const receipt=id=>f.php.readFileAsText('/demo/.pv-digylog-num-'+createHash('sha256').update(String(id)).digest('hex')+'.php');const rec=receipt(9101);
+  assert.equal((await fillApply(f,[],v)).json.written,2);assert.equal(f.row(9101).tracking,'DEMO-NEW-9101');assert.equal(f.row(9101).livraison,'Retour');assert.equal(f.row(9103).tracking,'');assert.deepEqual(f.row(9101)._pvRoute,db[orders].d.find(o=>o.id===9101)._pvRoute);assert.equal(receipt(9101),rec);assert.equal(f.php.readFileAsText('/demo/.pv-digylog-config.php'),cfg);assert.deepEqual(f.attempts(),ledger);
+});
+
+test('tracking backfill: 2,233 exact pairs in one pass on a 64 MiB primary+mirror CRM (not just the last 30 receipts)',async t=>{
+  const f=await fixture(t,()=>{},{restricted:false}),db=f.read('crm_data.json'),base=1796000000000000,n=2233,old=Date.now()-500000;
+  db[orders].d=Array.from({length:n+900},(_,i)=>{const r=newRow(base+i,'Meryam',{_u:old,nom:'Synthetic '+i,livraison:'Retour',dateExp:'2026-01-01',statut:'Confirmé',
+    remarques:'note de test '.repeat(5),waitingExitedAgent:'Meryam',waitingExitedClient:'Synthetic '+i,waitingExitedProduct:'Article',waitingExitedStatus:'Confirmé',waitingExitedQty:1,waitingExitedAt:old,waitingExitedDate:'2026-01-01',waitingExitedBy:'fixture',commission:20,upsell:0,carosellFlag:'',carousell:'',link:'',motif:'',dateLiv:'',fees:''});r._f=Object.fromEntries(Object.keys(r).slice(2,19).map(k=>[k,old]));if(i>=n)r._del=1;return r;});
+  db[orders].t=old;f.put('crm_data.json',db);f.php.mkdir('/crm-paraveda-data');f.php.writeFile('/crm-paraveda-data/crm_data.json',' '+JSON.stringify(db));await setPhpIniEntries(f.php,{memory_limit:'64M'});
+  const pairs=Array.from({length:n},(_,i)=>[String(base+i),'00-'+i]).reverse(),p=await fillPreview(f,pairs);assert.equal(p.httpStatusCode,200);assert.equal(p.json.counts.ready,n);
+  const save=await fillApply(f,pairs,p.json);assert.equal(save.httpStatusCode,200);assert.equal(save.json.written,n);
+  const result=f.read('crm_data.json');assert.deepEqual(result,JSON.parse(f.php.readFileAsText('/crm-paraveda-data/crm_data.json')));
+  assert.ok(result[orders].d.every((o,i)=>o.tracking===(i<n?'00-'+i:'')&&o.livraison==='Retour'));assert.deepEqual(f.attempts(),[]);
+  assert.equal((await fillPreview(f,pairs)).json.counts.already,n);
+});
+
+test('tracking backfill: use a newer differing mirror; preserve its tracking, review receipt and settings, without reopening the send path',async t=>{
+  const f=await fixture(t,db=>{db[orders].d=[newRow(66,'Meryam'),newRow(67,'Meryam')];},{restricted:false});
+  await f.operate('enable');const mock=f.read('.demo-routing.json');mock.reply=[409,{}];f.put('.demo-routing.json',mock);
+  await f.run(f.post([f.change(f.row(66),{statut:'Confirmé'})],{}));assert.equal(f.attempts().length,1);assert.equal(f.row(66)._pvRoute.state,'review');
+  const path='/demo/.pv-digylog-num-'+createHash('sha256').update('66').digest('hex')+'.php',rec=f.php.readFileAsText(path);
+  const raw=f.read('crm_data.json'), changed=structuredClone(raw);changed[orders].d.find(o=>o.id===66)._pvRoute.store='different-store';changed[orders].t+=1;
+  f.put('crm_data.json',changed);assert.equal((await fillPreview(f,[['66','FROM-EXPORT']])).json.counts['receipt-check'],1);f.put('crm_data.json',raw);
+  const mirror=structuredClone(raw);mirror[orders].t+=1;mirror[orders].d.find(o=>o.id===67).tracking='ON-MIRROR';
+  f.php.mkdir('/crm-paraveda-data');f.php.writeFile('/crm-paraveda-data/crm_data.json',JSON.stringify(mirror));
+  const list=[['66','FROM-EXPORT'],['67','DIFFERENT']],view=(await fillPreview(f,list)).json;assert.equal(view.counts.ready,1);assert.equal(view.counts['existing-conflict'],1);
+  assert.equal((await fillApply(f,list,view)).json.written,1);assert.equal(f.row(67).tracking,'ON-MIRROR');assert.deepEqual(f.row(66)._pvRoute,raw[orders].d.find(o=>o.id===66)._pvRoute);
+  assert.equal((await f.work()).json.worked,false);assert.equal(f.attempts().length,1);assert.equal(f.php.readFileAsText(path),rec);assert.notEqual(await f.epoch(),'off');
+});
+
+test('dedicated historical Tracking page endpoint cannot run price migrations, ordinary dispatch, recovery or a carrier worker even on first visit',async t=>{
+  const f=await fixture(t);for(const stamp of ['.city-price-cut-20261028.done','.commission-cut-20261028.done'])f.php.unlink('/demo/'+stamp);
+  const data=f.php.readFileAsText('/demo/crm_data.json');assert.equal((await fillPreview(f,[])).httpStatusCode,200);
+  for(const body of [{action:'digylog_route_work'},{action:'digylog_route_settings',op:'enable',ownerCode:fillOwner},{key:orders,d:[]}])assert.equal((await f.run(body,H,fillUrl)).httpStatusCode,422);
+  assert.equal((await f.run(null,H,fillUrl)).httpStatusCode,405);assert.equal(f.php.readFileAsText('/demo/crm_data.json'),data);assert.deepEqual(f.attempts(),[]);assert.equal(f.php.fileExists('/demo/.city-price-cut-20261028.done'),false);
+});
