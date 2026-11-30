@@ -88,6 +88,11 @@ test('owner enables once: 18 existing confirmations sync untouched; phone comple
   await phone.getByLabel(/Origin/).selectOption('Leader');assert.equal((await originSave).status(),200);
   assert.deepEqual(fresh().map(x=>x.num),['1035','6001','6002']);
   await admin.locator('#refresh').click();await admin.locator('#recent').getByText(/تسجلات فـDigylog/).first().waitFor();
-  await admin.getByRole('link',{name:'الرجوع للـCRM'}).click();await admin.getByRole('button',{name:'DEMO-NEW-1035',exact:true}).click();
-  await admin.getByRole('dialog').getByText('Non envoyée',{exact:true}).first().waitFor();assert.deepEqual(outside,[]);assert.deepEqual(errors,[]);
+  await admin.getByRole('link',{name:'الرجوع للـCRM'}).click();
+  const tracking=admin.getByRole('button',{name:'DEMO-NEW-1035',exact:true});
+  const syncedRow=admin.locator('tr[data-fill-idx]').filter({has:tracking});
+  assert.equal(await syncedRow.locator('td[data-field="livraison"] select').inputValue(),'Expédier vers');
+  assert.equal(await syncedRow.locator('td[data-field="statut"] select').inputValue(),'Confirmé');
+  await tracking.click();await admin.getByRole('dialog').getByText('Non envoyée',{exact:true}).first().waitFor();
+  assert.deepEqual(outside,[]);assert.deepEqual(errors,[]);
 });

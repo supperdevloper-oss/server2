@@ -46,7 +46,7 @@ function pv_route_finish($id,$job,$result) {
   $fh=pv_route_crm_lock(); if (!$fh) return false;
   try {
     $data=crm_read_raw(true); $k='paraveda_orders_v5'; $rows=pv_route_rows($data,$k);
-    $now=crm_now_ms(); $tracking=$result['tracking'] ?? '';
+    $now=crm_now_ms(); $tracking=($result['state'] ?? '')==='created' ? ($result['tracking'] ?? '') : '';
     if ($tracking!=='' && (pv_route_ids($rows)[$id] ?? 0)!==1) { $result=['state'=>'review','reason'=>'ambiguous-num']; $tracking=''; }
     foreach ($rows as $other) if ($tracking!=='' && empty($other['_del']) && (string)($other['id'] ?? '')!==$id && strtoupper(trim((string)($other['tracking'] ?? '')))===$tracking) {
       $result=['state'=>'review','reason'=>'tracking-conflict']; $tracking=''; break;
@@ -60,7 +60,11 @@ function pv_route_finish($id,$job,$result) {
       }
       if ($tracking!=='') {
         $o['tracking']=$tracking; $o['dlSent']=1; $o['_f']['tracking']=$now; $o['_f']['dlSent']=$now;
-        // Creating under "Commandes non envoyées" is NOT shipment or delivery.
+        // CRM follow-up only; the carrier order stays in Commandes non envoyées.
+        // A recovered receipt must not rewind a status or shipping date entered meanwhile.
+        if (pv_route_blank($o['livraison'] ?? '') && pv_route_blank($o['dateExp'] ?? '') && pv_route_blank($o['dateLiv'] ?? '')) {
+          $o['livraison']='Expédier vers'; $o['_f']['livraison']=$now;
+        }
       }
       $o['_pvRoute']['state']=$result['state']; $o['_pvRoute']['reason']=$result['reason']; $o['_pvRoute']['at']=$now;
       $o['_u']=max($now,(int)($o['_u'] ?? 0));

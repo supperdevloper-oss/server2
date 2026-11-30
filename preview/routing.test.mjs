@@ -76,11 +76,15 @@ test('five interactive confirmations including a confirmed draft publish and new
   for(const [i,[agent,store]] of Object.entries(expected).entries()){
     const id=7000+i, o=f.row(id), a=f.attempts().find(a=>a.num===String(id));
     assert.deepEqual(a,{num:String(id),store,network:1,status:0,checkDuplicate:1,method:'POST',path:'/orders',mode:1,rowStore:store,validFields:true});
-    assert.equal(o.agent,agent);assert.equal(o.tracking,'DEMO-NEW-'+id);assert.equal(o.livraison,'');assert.equal(o.dlSent,1);assert.equal(o._pvRoute.state,'created');
+    assert.equal(o.agent,agent);assert.equal(o.tracking,'DEMO-NEW-'+id);assert.equal(o.livraison,'Expédier vers');assert.equal(o.dlSent,1);assert.equal(o._pvRoute.state,'created');
+    assert.ok(o._f.tracking>0);assert.equal(o._f.livraison,o._f.tracking);assert.equal(o.statut,'Confirmé');
   }
-  // An old phone cannot remove or inject server outbox state, including by full save.
-  const old=f.change(f.row(7000),{remarques:'legitimate edit',_pvRoute:{state:'queued',epoch}});await f.run(f.post([old],{}, {delta:0}));
-  assert.equal(f.row(7000)._pvRoute.state,'created');assert.equal(f.row(7000).remarques,'legitimate edit');await f.work();assert.equal(f.attempts().length,5);
+  // Save a newer remark from the pre-ACK copy, whose Tracking and Suivie are still blank.
+  const old=f.change(confirmed[0],{remarques:'legitimate edit',_pvRoute:{state:'queued',epoch}});await f.run(f.post([old],{}, {delta:0}));
+  assert.equal(f.row(7000)._pvRoute.state,'created');assert.equal(f.row(7000).remarques,'legitimate edit');assert.equal(f.row(7000).tracking,'DEMO-NEW-7000');assert.equal(f.row(7000).livraison,'Expédier vers');await f.work();assert.equal(f.attempts().length,5);
+  // A real follow-up edit after registration wins, even if the original confirmation replays.
+  await f.run(f.post([f.change(f.row(7000),{livraison:'Retour'})],{}));await f.run(delta);await f.work();
+  assert.equal(f.row(7000).livraison,'Retour');assert.equal(f.attempts().length,5);
   const status=await f.run({action:'digylog_order_status',orderId:7000,tracking:'DEMO-NEW-7000'});assert.equal(status.json.order.status,'Non envoyée');
 });
 
@@ -110,7 +114,7 @@ test('carrier uncertainty, explicit rejection and duplicate/crash recovery never
   for(const [i,reply] of replies.entries()){
     const id=8500+i;f.put('.demo-routing.json',{...cfg,reply});
     const o=f.change(f.row(id),{statut:'Confirmé'});const delta=f.post([o],{[id]:f.event(o,9013,await f.epoch())});
-    await f.run(delta);assert.equal(f.row(id).tracking,'');assert.equal(f.row(id)._pvRoute.state,'review');await f.run(delta);await f.work();
+    await f.run(delta);assert.equal(f.row(id).tracking,'');assert.equal(f.row(id).livraison,'');assert.equal(f.row(id)._pvRoute.state,'review');await f.run(delta);await f.work();
     if((await f.page()).hold)await f.operate('enable'); // verified operator action clears account-level outage, NOT the receipt
   }
   assert.equal(f.attempts().length,7);assert.equal(f.row(8505)._pvRoute.reason,'tracking-conflict');
@@ -118,6 +122,29 @@ test('carrier uncertainty, explicit rejection and duplicate/crash recovery never
   // committed queued job with that receipt must reconcile without another POST.
   const db=f.read('crm_data.json'),o=db[orders].d.find(o=>o.id===8500);o._pvRoute.state='queued';o._pvRoute.epoch=await f.epoch();db[orders].t+=10000;
   f.put('crm_data.json',db);assert.equal((await f.work()).json.worked,true);assert.equal(f.row(8500)._pvRoute.state,'review');assert.equal(f.attempts().length,7);
+});
+
+test('finishing a verified receipt fills blank Suivie once and respects progress recorded before writeback',async t=>{
+  const track=id=>'DEMO-NEW-'+id;
+  const edits=[{}, {tracking:track(8601),livraison:'Livrée'}, {livraison:'Retour'}, {tracking:track(8603),dateExp:'2026-01-15'}];
+  const initial=edits.map((_,i)=>newRow(8600+i,'Hajar',{statut:'Confirmé'}));
+  const f=await fixture(t,db=>db[orders].d.push(...initial));await f.operate('enable');
+  for(let i=0;i<initial.length&&f.attempts().length<initial.length;i++)await f.work();
+  // Keep the actual successful, sealed receipts. Restore the CRM side to the
+  // moment after POST, before finish, with edits another client may have saved.
+  const db=f.read('crm_data.json'),rows=db[orders].d;
+  for(const [i,o] of initial.entries()){
+    const idx=rows.findIndex(r=>r.id===o.id),job=rows[idx]._pvRoute;assert.equal(job.state,'created');
+    rows[idx]={...f.change(o,edits[i]),_pvRoute:{...job,state:'queued'}};
+  }
+  const stamp=rows.find(o=>o.id===8601)._f.livraison;
+  db[orders].t++;f.put('crm_data.json',db);
+  for(const _ of initial)assert.equal((await f.work()).json.worked,true);
+  assert.equal(f.row(8600).tracking,track(8600));assert.equal(f.row(8600).livraison,'Expédier vers');
+  assert.equal(f.row(8601)._pvRoute.state,'created');assert.equal(f.row(8601).livraison,'Livrée');assert.equal(f.row(8601)._f.livraison,stamp);
+  assert.equal(f.row(8602)._pvRoute.reason,'order-changed');assert.equal(f.row(8602).tracking,'');assert.equal(f.row(8602).livraison,'Retour');
+  assert.equal(f.row(8603).livraison,'');assert.equal(f.row(8603).dateExp,'2026-01-15');
+  assert.equal((await f.work()).json.worked,false);assert.equal(f.attempts().length,initial.length);
 });
 
 test('private host key, pause suppresses work, and verified reactivation resumes ready never-attempted rows without a new confirmation',async t=>{
@@ -214,7 +241,7 @@ test('existing or newly ready: actual somiya route, explicit completion, no seco
   assert.equal(f.row(4405).adresse,'');assert.equal(f.row(4404).tracking,'');assert.equal(f.row(4403).tracking,'');assert.equal(f.row(4402).tracking,'DEMO-NEW-4402');
   await save(newRow(4420,'somiya',{statut:'Confirmé'})); // new order placed already complete
   assert.deepEqual(f.attempts().map(a=>[a.num,a.store,a.status,a.checkDuplicate]),['4402','4400','4401','4410','4420'].map(n=>[n,'Inove-shop-SM',0,1]));
-  for(const id of [4400,4401,4402,4410,4420]){assert.equal(f.row(id).tracking,'DEMO-NEW-'+id);assert.equal(f.row(id).livraison,'')}
+  for(const id of [4400,4401,4402,4410,4420]){assert.equal(f.row(id).tracking,'DEMO-NEW-'+id);assert.equal(f.row(id).livraison,'Expédier vers')}
 });
 
 test('upgrade preserves an established private config and reservation; conflict/missing state stops rather than switching ledgers',async t=>{
@@ -273,7 +300,9 @@ test('all eight required values, printed table placeholders, unique CRM Num, ori
   assert.deepEqual((await f.operate('test')).counts,p.counts);assert.equal((await f.work()).json.worked,false);
   assert.equal(f.php.readFileAsText('/demo/crm_data.json'),start);assert.deepEqual(f.attempts(),[]);
   f.put('.demo-routing.json',{...f.read('.demo-routing.json'),expectRow:{6223:{num:'6223',name:'Fixture',phone:'0600000000',address:'Demo',city:'Rabat',price:95,refs:[{designation:'Démo',quantity:1}],store:'agent-10',network:'1',mode:1}}});
-  assert.equal((await f.operate('enable')).enabled,true);assert.deepEqual(f.attempts().map(a=>a.num),['6223']);assert.equal(f.row(6223).tracking,'DEMO-NEW-6223');
+  assert.equal((await f.operate('enable')).enabled,true);assert.deepEqual(f.attempts().map(a=>a.num),['6223']);
+  assert.equal(f.row(6223).tracking,'DEMO-NEW-6223');assert.equal(f.row(6223).livraison,'Expédier vers','replace the dash placeholder on verified success');
+  assert.equal(f.row(6219).tracking,'PREVIOUS');assert.equal(f.row(6219).livraison,'','do not label an order just because it already has a Tracking');
   for(const [i,key] of fields.entries())assert.equal(f.row(6200+i)._pvRoute.reason,'missing-'+key);
   const o=f.change(f.row(6207),{originLead:'Leader'});await f.run(f.post([o],{}));
   assert.equal(f.row(6207).tracking,'DEMO-NEW-6207');assert.equal(f.row(6222)._pvRoute.reason,'ambiguous-num');
