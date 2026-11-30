@@ -41,7 +41,7 @@ def preview_index(text):
     text = text[:start] + ''.join(',' + k + '={headers:' + h + ',rows:[]}' for k,h in sheets) + text[end:]
     if re.search(r'''["'](?:0|\+?212)[567]\d{8}["']''', text):
         raise ValueError('Unexpected embedded phone data')
-    text = replace_exact(text, '<script src="push.js?v=106" defer></script>', '')
+    text = replace_exact(text, '<meta name="pv-push-asset" content="push.js?v=106">', '')
     # The preview-only role switch goes through the actual React login method
     # and fixture credentials. No session forging or production login changes.
     accounts = json.loads((HERE / 'accounts.json').read_text())

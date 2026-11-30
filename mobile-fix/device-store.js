@@ -9,6 +9,7 @@ const proto = Storage.prototype, get = proto.getItem, set = proto.setItem, remov
 const ls = localStorage, native = k => get.call(ls, k);
 const decode = (k, v) => k === orders && v?.startsWith(MARK) ? unpack(v) : v;
 const values = new Map(), changed = new Map(), failed = new Set(), legacy = new Map();
+const awaitingSnapshot = new Set();
 let db, channel, active = 0, scheduled = false, tail = Promise.resolve();
 function signal() {
   const state = failed.size ? 'volatile' : active || changed.size ? 'writing' : 'ready';
@@ -19,6 +20,7 @@ function signal() {
   }
 }
 function stage(k, v) {
+  awaitingSnapshot.delete(k);
   if (v === values.get(k) && !failed.has(k)) return;
   values.set(k, v); changed.set(k, v); signal();
   if (!scheduled) { scheduled = true; queueMicrotask(() => { scheduled = false; commit(); }); }
@@ -75,37 +77,58 @@ async function checkpoint() {
   do { await commit(); } while (active || changed.size);
   return window.__pvStorageOK;
 }
-try {
-  db = await pvOpenDeviceDB();
-  if (!db && native(marker)) throw new Error('device-db-unavailable');
-  if (db) {
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction('kv'), cursor = tx.objectStore('kv').openCursor();
-      cursor.onsuccess = () => { const c=cursor.result; if (c) { values.set(c.key,c.value); c.continue(); } };
-      tx.oncomplete = resolve; tx.onabort = reject;
-    });
-    // Read PK1 and existing pending/outbox BEFORE any server GET or React
-    // initializer. Free only the exact native entries successfully migrated.
-    for (let i=0;i<ls.length;i++) {
-      const k=ls.key(i); if (!primary(k)) continue;
-      const raw=native(k), v=decode(k,raw);
-      if (!values.has(k)) { values.set(k,v); changed.set(k,v); legacy.set(k,raw); }
-      else if (values.get(k)===v) { legacy.set(k,raw); changed.set(k,v); }
-      else throw new Error('conflicting-device-copies');
-    }
-    await commit();
-    try { set.call(ls,marker,'1'); } catch {}
-    if (window.BroadcastChannel) channel = new BroadcastChannel(pvDeviceDBName);
-  }
-} catch {
-  // A blocked/failed read might conceal an existing outbox. Do NOT fall
-  // through to a GET with empty guards. Retrying does not alter either copy.
-  const main=document.createElement('main'); main.dir='rtl'; main.style.cssText='padding:3rem;font:16px system-ui';
-  main.textContent='ما قدرناش نقراو نسخة هاد الجهاز. سدّ التبويبات الأخرى ديال CRM وعاود المحاولة. ما تمسحش البيانات. ';
-  const retry=document.createElement('button'); retry.textContent='عاود المحاولة'; retry.onclick=()=>location.reload();
-  main.append(retry); document.getElementById('root').replaceChildren(main);
-  return false;
+// A missing localStorage marker alone is NOT evidence that the database
+// is empty (writing that marker can itself hit quota). Fall back to the
+// packed native store only when the browser confirms no such DB exists.
+async function canUseNative() {
+  if (native(marker)) return false;
+  let timer;
+  try {
+    const names=await Promise.race([indexedDB.databases(),new Promise(r=>{timer=setTimeout(()=>r(null),1500);})]);
+    return Array.isArray(names) && names.every(x=>typeof x?.name==='string' && x.name!==pvDeviceDBName);
+  } catch { return false; } finally { clearTimeout(timer); }
 }
+try { db=await pvOpenDeviceDB(); } catch {} // blocked, denied, timed out, newer schema
+if (!db && !(await canUseNative())) throw new Error('db-unavailable');
+// A previous interrupted open (or another reader) can leave a v1 DB with
+// zero stores. It demonstrably has no outbox. No delete or schema upgrade.
+if (db && !db.objectStoreNames.length && !native(marker)) { db.close(); db=null; }
+if (db) try {
+  await new Promise((resolve,reject)=>{
+    const tx=db.transaction('kv'), cursor=tx.objectStore('kv').openCursor();
+    let timer;
+    const arm=()=>{ clearTimeout(timer); timer=setTimeout(()=>{try{tx.abort()}catch{} reject(new Error('db-read'));},12000); };
+    arm(); cursor.onsuccess=()=>{const c=cursor.result;if(c){
+      arm(); if (typeof c.key==='string' && !c.key.startsWith(pvHeldPrefix)) values.set(c.key,c.value); c.continue();
+    }};
+    tx.oncomplete=()=>{clearTimeout(timer);resolve();}; tx.onabort=()=>{clearTimeout(timer);reject(new Error('db-read'));};
+  });
+  const local=new Map(), originals=new Map();
+  for (let i=0;i<ls.length;i++) {
+    const k=ls.key(i); if (!k || !(primary(k)||values.has(k)||k==='pv_agent_actions_v107')) continue;
+    const raw=native(k); if(raw===null)continue;
+    local.set(k,decode(k,raw));originals.set(k,raw);
+  }
+  const {fresh,adopt,holdCopies}=reconcileDevice(values,local,orders,primary);
+  if (holdCopies) await holdOrderCopies(db,originals.get(orders)??null,values.get(orders)??null);
+  // An unsafe plan or uncommitted hold throws BEFORE this point: no source
+  // is changed. Held bytes are never exposed as localStorage or sent to PHP.
+  for (const k of fresh) {
+    awaitingSnapshot.add(k);
+    values.set(k,null); // RAM shadow, not a delete: wait for an authenticated GET
+    if(originals.has(k))legacy.set(k,originals.get(k));
+  }
+  for (const [k,v] of adopt) {
+    if (!originals.has(k) && (values.get(k)??null)===v) continue;
+    if(originals.has(k))legacy.set(k,originals.get(k));
+    values.set(k,v); changed.set(k,v);
+  }
+  await commit();
+  try { set.call(ls,marker,'1'); } catch {}
+  // Cross-tab notifications are optional; some WebViews expose the name
+  // but deny constructing the channel. CRM polling still works without it.
+  try { if (window.BroadcastChannel) channel=new BroadcastChannel(pvDeviceDBName); } catch {}
+} catch (e) { db.close(); throw e; }
 proto.getItem = function(k) {
   if (this !== ls) return get.call(this,k);
   k=String(k); return values.has(k) ? values.get(k) : decode(k,native(k));
@@ -140,6 +163,7 @@ if (channel) channel.onmessage = ({data:keys}) => {
   try {
     const kv=db.transaction('kv').objectStore('kv');
     for (const k of keys) {
+      if (typeof k!=='string' || k.startsWith(pvHeldPrefix) || awaitingSnapshot.has(k)) continue;
       const read=kv.get(k); read.onsuccess=()=>{
         // Never replace this tab's unacknowledged local version from a peer.
         if (active || changed.has(k) || failed.has(k) || window.__pvKeepLocalKey?.(k)) return;
@@ -148,9 +172,8 @@ if (channel) channel.onmessage = ({data:keys}) => {
     }
   } catch {}
 };
-window.PVDevice = {checkpoint, keys:()=>Array.from(new Set([...Object.keys(ls), ...values.keys()]))};
+window.PVDevice = {mode:db?'indexeddb':'native', checkpoint, keys:()=>Array.from(new Set([...Object.keys(ls), ...values.keys()]))};
 window.__pvPersistBig = checkpoint;
 addEventListener('pagehide',commit);
 document.addEventListener('visibilitychange',()=>{ if (document.hidden) commit(); });
 signal();
-return true;

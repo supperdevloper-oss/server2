@@ -2,7 +2,9 @@
     if (!badge) return;
     var device = window.__pvDeviceState, pending = window.__pvUnsynced?.() || false;
     var text, color;
-    if (window.__pvOutboxUnreadable) {
+    if (device === 'protected') {
+      text = 'نسخة السيرفر · قراءة فقط'; color = '#92400e';
+    } else if (window.__pvOutboxUnreadable) {
       text = '⚠️ تعديل معلّق ما تقراش — ما تمسحش البيانات'; color = '#991b1b';
     } else if (device === 'volatile') {
       text = '⚠️ ما تحفّظاتش نسخة فالهاتف — خليه مفتوح ومتّصل'; color = '#991b1b';

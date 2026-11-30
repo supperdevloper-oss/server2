@@ -47,14 +47,14 @@ before(async () => {
 });
 after(async () => { await browser?.close(); rmSync(temp, {recursive: true, force: true}); });
 
-async function site(test, {rows = [row(1)], desktop = false, seed = {}, quota = false, onRead, onWrite, storesResponse} = {}) {
+async function site(test, {rows = [row(1)], desktop = false, seed = {}, quota = false, deviceSeed, fault, onRead, onWrite, storesResponse} = {}) {
   const context = await browser.newContext({...(desktop ? {viewport:{width:1440,height:900}} : devices['Pixel 5']), serviceWorkers:'block', reducedMotion:'reduce'});
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   const reads = [], writes = [], errors = [];
   page.on('pageerror', error => errors.push(error.message));
   const db = {[orders]:wrap(rows), [users]:wrap([admin,agent]), paraveda_agent_names_v1:wrap([agent.agent,'Demo B']), paraveda_history_v1:wrap([])};
-  await page.addInitScript(({seed, quota, orders, users}) => {
+  await page.addInitScript(({seed, quota, orders, users, fault}) => {
     if (!sessionStorage.getItem('seeded')) {
       Object.entries(seed).forEach(([k, v]) => localStorage.setItem(k,typeof v==='string' && v.startsWith('PK1|') ? v : JSON.stringify(v)));
       sessionStorage.setItem('seeded','1');
@@ -67,6 +67,15 @@ async function site(test, {rows = [row(1)], desktop = false, seed = {}, quota = 
         const next=value+'x'.repeat(step);
         try { localStorage.setItem('unrelated-filler',next); value=next; } catch { break; }
       }
+    }
+    if (location.pathname==='/crm/' && !sessionStorage.getItem('allowDevice')) {
+      if (fault==='unknown') IDBFactory.prototype.databases=undefined;
+      if (fault==='hold') IDBObjectStore.prototype.add=function(){this.transaction.abort();};
+      if (fault==='open' || fault==='unknown') IDBFactory.prototype.open=()=>{throw new DOMException('Denied','QuotaExceededError')};
+      if (fault==='stalled-open') IDBFactory.prototype.open=()=>({});
+      if (fault==='read') IDBObjectStore.prototype.openCursor=()=>{throw new DOMException('Read failed','UnknownError')};
+      if (fault==='channel') window.BroadcastChannel=class {constructor(){throw new DOMException('Denied','SecurityError')}};
+      if (fault==='storage') Object.defineProperty(window,'localStorage',{get(){throw new DOMException('Denied','SecurityError')}});
     }
     if (quota==='abort') {
       const put=IDBObjectStore.prototype.put;
@@ -83,10 +92,11 @@ async function site(test, {rows = [row(1)], desktop = false, seed = {}, quota = 
         return nativeSet.call(this,k,v);
       };
     }
-  }, {seed,quota,orders,users});
+  }, {seed,quota,orders,users,fault});
   await page.route('**/*', async route => {
     const req = route.request(), url = new URL(req.url());
     if (!url.href.startsWith(origin)) return route.abort();
+    if (url.pathname === '/crm/device-seed') return route.fulfill({body:'<!doctype html>',contentType:'text/html'});
     if (url.pathname === '/crm/') return route.fulfill({body:html,contentType:'text/html; charset=utf-8'});
     if (url.pathname.endsWith('/pv-cache-guard.js')) return route.fulfill({body:badge,contentType:'application/javascript'});
     if (url.pathname.endsWith('/push.js')) return route.fulfill({body:push,contentType:'application/javascript'});
@@ -106,6 +116,15 @@ async function site(test, {rows = [row(1)], desktop = false, seed = {}, quota = 
     return route.fulfill(result || (tag === '"demo"' ? {status:304} : {json:db,headers:{etag:'"demo"','X-CRM-Time':String(t),'X-CRM-Date':day}}));
   });
   test.after(async () => { await context.close(); assert.deepEqual(errors, []); });
+  if (deviceSeed) {
+    await page.goto(origin+'device-seed');
+    await page.evaluate(async entries=>{
+      const req=indexedDB.open('pv-crm-device-v1:/crm/',1);req.onupgradeneeded=()=>req.result.createObjectStore('kv');
+      const d=await new Promise((r,j)=>{req.onsuccess=()=>r(req.result);req.onerror=j});
+      const tx=d.transaction('kv','readwrite');for(const [k,v] of Object.entries(entries))tx.objectStore('kv').put(JSON.stringify(v),k);
+      await new Promise((r,j)=>{tx.oncomplete=r;tx.onabort=j});d.close();
+    },deviceSeed);
+  }
   await page.goto(origin);
   return {page,reads,writes,db};
 }
@@ -481,4 +500,100 @@ test('public ZIP runs offline, rejects the wrong file, and produces exactly the 
   assert.equal(download.suggestedFilename(),'index.html');
   assert.ok(readFileSync(await download.path()).equals(mobileHtml),'Original mobile installer still produces the mobile-only build');
   assert.deepEqual(network,[]);
+});
+
+// v3.3 boot regression. Test persistent profiles with *different* stores;
+// clean-context quota tests alone can't see this production failure path.
+const orderBox='pv_outbox_'+orders, deviceMarker='pv_device_db:pv-crm-device-v1:/crm/';
+const deltaFor=o=>({key:orders,t:t+1,ct:t+1,rs:0,delta:1,d:[o]});
+const queued=o=>({[orders]:[o],pv_pending_keys:[orders],pv_outbox_keys:[orders],[orderBox]:deltaFor(o)});
+const deviceValue=(page,key)=>page.evaluate(async k=>{
+  const open=indexedDB.open('pv-crm-device-v1:/crm/');const d=await new Promise((r,j)=>{open.onsuccess=()=>r(open.result);open.onerror=j});
+  try { const req=d.transaction('kv').objectStore('kv').get(k);return await new Promise((r,j)=>{req.onsuccess=()=>r(req.result??null);req.onerror=j}); } finally {d.close()}
+},key);
+for(const [fault,mode] of [['open','native'],['channel','indexeddb']]) {
+  test(`v3.3.1: ${fault} denial on a new device no longer blocks normal login, edit or ACK`,async ctx=>{
+    const {page,db}=await site(ctx,{fault,onWrite:p=>{if(p.key===orders){db[orders]={d:p.d,t:t+1};return {json:{ok:true,t:t+1}}}}});
+    await login(page,agent);await visible(page,'Demo order 1');assert.equal(await page.evaluate(()=>window.PVDevice.mode),mode);
+    const saved=page.waitForResponse(r=>r.request().method()==='POST'&&r.request().postDataJSON()?.key===orders);
+    await page.locator('input[value="Demo order 1"]').fill('Edit after storage failure');assert.equal((await saved).status(),200);
+    await page.waitForFunction(()=>!window.__pvUnsynced());assert.equal(await page.evaluate(()=>window.PVDevice.checkpoint()),true);
+    await page.reload();await visible(page,'Edit after storage failure');
+  });
+}
+
+test('v3.3.1: stale clean PK1 + IndexedDB split waits for the server, neither merges nor posts an old row, remains editable',async ctx=>{
+  const a=row(51,{nom:'Stale native',_u:t+99999}),b=row(52,{nom:'Stale IDB',_u:t+99999});
+  const packed='PK1|'+JSON.stringify([a]).replace('"id":','"#15":');let release;const pause=new Promise(r=>{release=r});
+  const {page,writes}=await site(ctx,{seed:{[session]:admin.id,[orders]:packed,['ct_'+orders]:t+10000},
+    deviceSeed:{[orders]:[b],['ct_'+orders]:t+15000},onRead:n=>n===1?pause:null});
+  try {
+    await page.getByText('كنحمّلو الطلبيات من السيرفر…',{exact:true}).waitFor();
+    assert.equal(await page.evaluate(k=>window.nativeRead(k),orders),packed);assert.equal(await deviceValue(page,orders),JSON.stringify([b]));
+    assert.equal(writes.length,0);
+  } finally {release()}
+  await visible(page,'Demo order 1');assert.deepEqual(await page.evaluate(k=>JSON.parse(localStorage.getItem(k)).map(o=>o.id),orders),[1]);
+  assert.ok(!writes.some(p=>p.key===orders));assert.equal(await page.evaluate(()=>window.PVDevice.checkpoint()),true);
+  assert.deepEqual(await deviceValue(page,'@pv-device/order-copies/v1/0'),{nativeOrders:packed,deviceOrders:JSON.stringify([b])});
+  assert.ok(!(await page.evaluate(()=>window.PVDevice.keys())).some(k=>k.startsWith('@pv-device/')));
+  const sent=page.waitForRequest(r=>r.method()==='POST'&&r.postDataJSON()?.key===orders);
+  await page.locator('input[value="Demo order 1"]').fill('Normal edit');assert.deepEqual((await sent).postDataJSON().d.map(o=>o.id),[1]);
+});
+
+for(const side of ['native','idb']) test(`v3.3.1: ${side} owns the only pending edit; replay that payload without sending the stale cache`,async ctx=>{
+  const edit=row(1,{nom:'Owned offline edit',_u:t+1,_f:{nom:t+1}}), other={[orders]:[row(99,{nom:'Stale fixture',_u:t+5000})],pv_pending_keys:[],pv_outbox_keys:[]};
+  const source=queued(edit),posts=[];
+  const {page}=await site(ctx,{seed:{[session]:agent.id,...(side==='native'?source:other)},deviceSeed:side==='idb'?source:other,
+    onWrite:(body,db)=>{if(body.key===orders){posts.push(body);db[orders]={t:t+1,d:[edit,row(2)]};return {json:{ok:true,t:t+1}}}}});
+  await visible(page,'Owned offline edit');await visible(page,'Demo order 2');
+  assert.deepEqual(posts,[source[orderBox]]);assert.equal(await page.evaluate(k=>localStorage.getItem(k),orderBox),null);
+});
+
+test('v3.3.1: competing queues survive sign-in to protected server view; no POST, no data for another agent or deleted account',async ctx=>{
+  const a=queued(row(1,{nom:'Native pending'})),b=queued(row(1,{nom:'DB pending'}));
+  const {page,writes,reads,db}=await site(ctx,{seed:{[session]:admin.id,...a},deviceSeed:b,rows:[row(1),row(2,{agent:'Demo B'}),row(3,{_d:1}),row(4,{_del:1})]});
+  const panel=page.locator('#pv-protected-orders');await panel.getByText('تشخيص: two-queues').waitFor();
+  assert.equal(reads.length,0);assert.equal(await panel.getByText('Demo order 1').count(),0);
+  async function enter(u,pw) {await panel.getByPlaceholder('اسم المستخدم').fill(u);await panel.getByPlaceholder('كلمة المرور').fill(pw);await panel.getByRole('button',{name:'دخول للقراءة فقط'}).click()}
+  db[users].d.push({...agent,id:80,username:'removed',_del:1});
+  await enter('removed',agent.password);await panel.getByText('اسم المستخدم أو كلمة المرور غير صحيحين.').waitFor();
+  await enter(agent.username,agent.password);await panel.getByRole('cell',{name:'Demo order 1'}).waitFor();
+  assert.equal(await panel.locator('tbody tr').count(),1);assert.equal(await panel.getByText('Demo order 2').count(),0);
+  await panel.getByRole('button',{name:'تسجيل الخروج'}).click();await enter(admin.username,admin.password);
+  await panel.getByRole('cell',{name:'Demo order 2'}).waitFor();assert.equal(await panel.locator('tbody tr').count(),2);
+  assert.ok(reads.every(r=>r.authenticated));assert.deepEqual(writes,[]);
+  assert.equal(await page.evaluate(()=>performance.getEntriesByType('resource').some(r=>new URL(r.name).pathname.endsWith('/push.js'))),false);
+  for(const k of Object.keys(a)){assert.equal(await page.evaluate(k=>window.nativeRead(k),k),JSON.stringify(a[k]));assert.equal(await deviceValue(page,k),JSON.stringify(b[k]));}
+  assert.equal(await page.evaluate(()=>window.__pvStorageOK),false);
+});
+
+for(const fault of ['open','read','stalled-open','storage']) test(`v3.3.1: ${fault} with a hidden pre-existing DB (no native sentinel) does not erase work; retry restores exact outbox`,async ctx=>{
+  const edit=row(1,{nom:'Recover after retry',_u:t+1,_f:{nom:t+1}}),source=queued(edit), sent=[];
+  const {page,writes}=await site(ctx,{fault,seed:{[session]:agent.id},deviceSeed:source,onWrite:(p,db)=>{
+    if(p.key===orders){db[orders]={t:t+1,d:[edit]};sent.push(p);return {json:{ok:true,t:t+1}}}
+  }});
+  const panel=page.locator('#pv-protected-orders');await panel.getByRole('button',{name:'دخول للقراءة فقط'}).waitFor({timeout:12000});
+  await panel.getByPlaceholder('اسم المستخدم').fill(agent.username);await panel.getByPlaceholder('كلمة المرور').fill(agent.password);
+  await panel.getByRole('button',{name:'دخول للقراءة فقط'}).click();await panel.getByRole('cell',{name:'Demo order 1'}).waitFor();
+  assert.deepEqual(writes,[]);assert.equal(await page.evaluate(k=>window.nativeRead(k),deviceMarker),null);
+  await page.evaluate(()=>sessionStorage.setItem('allowDevice','1'));
+  await panel.getByRole('button',{name:'عاود فتح CRM العادي'}).click();await visible(page,'Recover after retry');
+  await page.waitForFunction(()=>window.PVDevice && !window.__pvUnsynced());assert.deepEqual(sent,[source[orderBox]]);
+});
+
+for (const [reason, seed, loaded, fault] of [
+  ['incomplete-queue',{pv_pending_keys:[orders]},{[orders]:[row(92)]}], // no shared key to compare
+  ['incomplete-queue',{...queued(row(91)),[orderBox]:deltaFor(row(99))},{[orders]:[row(92)]}], // outbox not for that list
+  ['hold-failed',{[orders]:[row(91)]},{[orders]:[row(92)]},'hold'], // even the precautionary copy was denied
+  ['db-unavailable',{},null,'unknown'] // no sentinel, no reliable DB listing
+]) test(`v3.3.1: ${reason} (${fault||Object.keys(seed).length}) preserves originals; offline protected login never falls back to a cached user`,async ctx=>{
+  let offline=true;
+  const {page,writes}=await site(ctx,{fault,seed:{[session]:admin.id,[users]:[admin],...seed},deviceSeed:loaded,onRead:()=>offline?'offline':null});
+  const panel=page.locator('#pv-protected-orders');await panel.getByText('تشخيص: '+reason).waitFor();
+  await panel.getByPlaceholder('اسم المستخدم').fill(admin.username);await panel.getByPlaceholder('كلمة المرور').fill(admin.password);
+  await panel.getByRole('button',{name:'دخول للقراءة فقط'}).click();await panel.getByText(/ما وصلاتش نسخة صحيحة/).waitFor();assert.equal(await panel.locator('table').count(),0);
+  offline=false;await panel.getByRole('button',{name:'دخول للقراءة فقط'}).click();await panel.getByRole('cell',{name:'Demo order 1'}).waitFor();
+  assert.deepEqual(writes,[]);
+  for (const [k,v] of Object.entries(seed)) assert.equal(await page.evaluate(k=>window.nativeRead(k),k),JSON.stringify(v));
+  for (const [k,v] of Object.entries(loaded||{})) assert.equal(await deviceValue(page,k),JSON.stringify(v));
 });

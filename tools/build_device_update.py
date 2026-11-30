@@ -1,15 +1,31 @@
 """Upgrade the compiled v3 sync path. Leave historical installers reproducible."""
+import re
+
 from build_mobile_update import js, replace_exact as patch, replace_section
 
 
 def device_index(html):
     badge = replace_section(js('pv-cache-guard.js'), '  function paint() {', '  function boot()', js('device-badge-paint.js'))
-    badge = patch(badge, "version: 'mobile-sync-1'", "version: 'device-sync-3.3'")
+    badge = patch(badge, "version: 'mobile-sync-1'", "version: 'device-sync-3.3.1'")
     html = patch(html, '<script src="pv-cache-guard.js?v=mobile-sync-1"></script>', '<script>\n' + badge + '</script>')
+    # Share the existing deployment token; don't add a second literal or
+    # let a protected read start any of the application's writing modules.
+    token = re.search(r'const N4=b4,w4=y4,Rd=("[^"\n]+"),sg=\[', html)
+    if not token:
+        raise ValueError('Unsupported sync bootstrap')
+    html = patch(html, token[0], 'const N4=b4,w4=y4,sg=[')
+    html = patch(html, '<script src="push.js?v=106" defer></script>', '<meta name="pv-push-asset" content="push.js?v=106">')
     html = patch(html, "(function () {\n  'use strict';\n  const BIG = new Set(['paraveda_orders_v5']);",
-                 "if (!await (async function () {\n  'use strict';\n" + js('device-db.js'))
+                 'const Rd=' + token[1] + ';\n' + js('protected-orders.js') +
+                 "(async () => {\ntry { await (async function () {\n  'use strict';\n" + js('device-db.js'))
     html = replace_section(html, '  const mem = new Map();', '/* ===== PV-STORAGE:END ===== */',
-                           js('device-store.js') + '})()) await new Promise(() => {}); // read failed: leave the retry screen mounted\n')
+                           js('device-reconcile.js') + js('device-store.js') +
+                           '})(); } catch (err) { pvProtectedOrders(Rd,err); return; }\n')
+    html = patch(html, '  pvMounted = true;', '''  pvMounted = true;
+  const pushAsset=document.querySelector('meta[name=pv-push-asset]');
+  if (pushAsset) {const script=document.createElement('script');script.src=pushAsset.content;document.head.append(script);}''')
+    html = patch(html, 'pvProtectLocalEdits();\npvRefresh();', 'pvProtectLocalEdits();\npvRefresh();\n})();')
+    html = patch(html, '<style id="pv-parcel-dialog-style">', '<style id="pv-device-recovery-style">' + js('protected-orders.css') + '</style><style id="pv-parcel-dialog-style">')
     html = patch(html, 'function pvRefresh() {', 'function pvRefresh() {\n  window.PVDevice.checkpoint();')
     html = patch(html, 'function __pvStatus(s){', '''window.__pvUnsynced=()=>!!(wl.size||__pvPending.size||__pvOutbox.size);
 window.__pvKeepLocalKey=k=> __pvIsPending(k) || (window.__pvUnsynced() && /^(pv_outbox_|pv_pending_keys|pv_followup_|pv_rowdig_|ct_)/.test(k));
