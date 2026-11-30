@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ar-MA" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; worker-src blob:; style-src 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer"><meta name="color-scheme" content="light"><title>تحضير ملف Tracking · Paraveda</title>
+<style>
+:root{font:16px/1.65 system-ui,sans-serif;color:#153b36;background:#f1f5f2}*{box-sizing:border-box}body{margin:0}header{background:#123e36;color:#f8fbf5;padding:14px max(5vw,18px);display:flex;justify-content:space-between;align-items:center;gap:12px}header strong{letter-spacing:.05em}header span{font-size:.82rem;color:#c6eae1}main{max-width:660px;margin:clamp(24px,5vw,64px) auto;padding:0 16px}h1{font-size:clamp(1.65rem,4vw,2rem);line-height:1.35;margin:0 0 8px}p{margin:.4rem 0 1rem}.sub{color:#506663}section{border:1px solid #c8d9d1;border-radius:16px;background:#fff;padding:clamp(18px,4vw,30px);box-shadow:0 5px 24px #16413509}h2{font-size:1.16rem;margin:0 0 8px}h3{font-size:1rem;margin:18px 0 3px}.step{display:inline-grid;place-items:center;min-width:1.7em;height:1.7em;border-radius:50%;background:#e1f1e9;color:#195343;font-size:.87em;margin-inline-end:6px}.pick{display:inline-block;position:relative}.pick input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}.action{display:inline-block;font:inherit;font-weight:700;line-height:1.45;color:#fff;background:#155b49;border:1px solid #155b49;border-radius:9px;padding:11px 18px;text-decoration:none;cursor:pointer}.pick:focus-within,.action:focus-visible{outline:3px solid #dfa53e;outline-offset:3px}.pick:has(input:hover) .action,.action:hover{background:#0e4b3c}.pick.small .action{background:#fff;color:#175342;padding:7px 14px}.msg{background:#eaf5ef;color:#204b3e;border-inline-start:3px solid #478a66;padding:10px 12px;font-size:.95rem}.bad{background:#fff2e6;border-color:#ad5b24;color:#702e0d}#result{border-top:1px solid #dbe5dd;margin-top:18px;padding-top:18px}#held{font-size:.9rem;color:#745025}.privacy{margin:14px 3px;font-size:.88rem;color:#48635c}.steps{padding-inline-start:22px;margin:.35rem 0}.steps li{padding:.16rem 0}footer{padding:12px 0;color:#72807c;font-size:.76rem}[hidden]{display:none!important}bdi{font-variant-numeric:tabular-nums}
+</style></head><body>
+<header><strong dir="ltr">PARAVEDA / CRM</strong><span>أداة محلية · بلا كود المالك</span></header>
+<main><h1>حضّر ملف Tracking</h1><p class="sub">من ملف <bdi>Digylog</bdi> الأصلي للائحة اللي كيقراها الـCRM. بلا لصق وبلا تبديل العناوين.</p>
+<section aria-labelledby="chooseTitle"><h2 id="chooseTitle"><span class="step">1</span> اختار الملف اللي هبط من Extraire</h2>
+<p class="sub">استعمل الأصل من <bdi>Téléchargements</bdi>، ماشي صورة ولا نسخة عاودتي حفظتيها فـExcel.</p>
+<label class="pick" id="pick"><span class="action" id="pickLabel">اختار ملف Digylog</span><input id="source" type="file" accept=".xlsx,.xls,.csv,.tsv,.txt,.xml" aria-label="اختار ملف Digylog الأصلي"></label>
+<p id="msg" class="msg" role="status" aria-live="polite" hidden></p>
+<div id="result" hidden><h2><span class="step">2</span> نزّل الملف ديال الـCRM</h2>
+<p id="counts"></p><p id="held" hidden></p>
+<a id="download" class="action" download="Tracking-CRM.csv">نزّل <bdi>Tracking-CRM.csv</bdi></a>
+<h3>من بعد، فصفحة الاسترجاع ديالك:</h3><ol class="steps"><li>ضغط <b>«حيّد اللائحة»</b> إلا بقا اللصق القديم. كيمسح غير اللصق، ماشي الطلبيات.</li><li>ضغط <bdi>Choisir un fichier</bdi> واختار <bdi>Tracking-CRM.csv</bdi> كيفما هبط، بلا ما تحلّو فـExcel.</li><li>شوف <b>«جاهزة»</b>. إلا ما بداش الفحص بوحدو، ضغط <b>«فحص بلا حفظ»</b>. الحفظ كيبقى بيدك.</li></ol></div></section>
+<p class="privacy">الملف كيتقرا فالمتصفح ديالك. ما كيتصيفط لا ملف لا تليفونات، وما كيتبدّل حتى سطر فالـCRM بهاد الأداة.</p>
+<noscript>خاص JavaScript باش الملف يتقرا محلياً. حلّ هاد الصفحة فـChrome أو Edge.</noscript>
+<footer dir="ltr">Paraveda · Tracking CSV</footer></main>
+<template id="credits">@@LICENSE@@</template>
+<script id="reader" type="application/octet-stream">@@READER@@</script>
+<script id="worker" type="text/plain">@@WORKER@@</script>
+<script>@@APP@@</script></body></html>

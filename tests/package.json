@@ -1,6 +1,11 @@
 {
   "name": "paraveda-mobile-regression",
   "private": true,
-  "scripts": {"test": "node --test mobile-sync.test.cjs routing-ui.test.cjs"},
-  "devDependencies": {"playwright-core": "1.57.0"}
+  "scripts": {
+    "test": "node --test mobile-sync.test.cjs routing-ui.test.cjs tracking-import.test.cjs"
+  },
+  "devDependencies": {
+    "@e965/xlsx": "0.20.3",
+    "playwright-core": "1.57.0"
+  }
 }

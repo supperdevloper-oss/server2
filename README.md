@@ -1,5 +1,11 @@
 # Paraveda CRM — ربط الوكيلات بمتاجر Digylog
 
+### عندك ملف Excel من «Extraire» ديال Digylog؟ بلا نسخ ولصق
+
+**[تحميل أداة تحضير الملف](downloads/Digylog-Excel-vers-CRM.zip?raw=true)** — ماشي تحديث للموقع. فكّ ZIP وحلّ `Ouvrir-Tracking.html` فالمتصفح ديالك. اختار ملف Digylog الأصلي من **Téléchargements**، ومن بعد ضغط **«نزّل Tracking-CRM.csv»**. الملف الأصلي كيبقى فالجهاز، بلا أسماء ولا تليفونات فالـCSV وبلا كود المالك فهاد الأداة.
+
+رجع لصفحة **استرجاع Tracking** اللي خدامة عندك. إلا كنتي لصقتي شي جدول، ضغط **«حيّد اللائحة»** باش تحيد غير اللصق. فـ**Choisir un fichier** اختار `Tracking-CRM.csv` كيفما هبط. شوف **«جاهزة»** أو ضغط **«فحص بلا حفظ»** إلا ما بدا الفحص بوحدو. عدد السطور فـExcel ماشي عدد المطابقات فالـCRM؛ الحفظ خطوة أخرى.
+
 ### v3.4.1 — عمّر Tracking بلا ملف، أو استعمل CSV كيفما هو
 
 **[تحميل Tracking Express](downloads/Paraveda-CRM-Tracking-Express-v3.4.1.zip?raw=true)**. خذ نسخة احتياطية خاصة. فكّ ZIP بنفس الكود ورفع **`api.php` و`digylog-admin.html`** فنفس المجلد فوق v3.4. ما تبدّل لا `index.html` لا ملفات الداتا، وما خاصش تعاود التفعيل.
