@@ -67,6 +67,7 @@ function pv_route_recover_absent($b,$id) {
       if (!pv_route_write($s,$ctx['path'],$rec)) return ['ok'=>false,'err'=>'private-dir'];
       $req=$ctx['req']+['path'=>$ctx['path'],'record'=>$rec];
     } finally { pv_route_unlock($fh); }
+    unset($data,$rows);
     if (!pv_route_execute($s,$cfg,$id,$job,$req)) return ['ok'=>false,'err'=>'result-save'];
     foreach (pv_route_rows(crm_read_raw(true),$k) as $o) if (pv_route_id($o)===$id && ($o['_pvRoute']['event'] ?? '')===$job['event']) {
       $j=$o['_pvRoute']; return ['ok'=>true,'state'=>$j['state'],'reason'=>$j['reason']];

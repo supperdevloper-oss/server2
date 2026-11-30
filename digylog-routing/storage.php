@@ -96,11 +96,14 @@ function pv_route_open($path,$mode) {
   $mask=function_exists('umask') ? umask(0077) : false;
   try { return @fopen($path,$mode); } finally { if ($mask!==false) umask($mask); }
 }
-function pv_route_lock($s) {
+function pv_route_lock($s,&$busy=null) {
+  $busy=false;
   if (!$s) return false;
   $fh=pv_route_open($s['lock'],'c'); // never contains settings or credentials
-  if ($fh && @flock($fh,LOCK_EX|LOCK_NB)) return $fh;
-  if ($fh) fclose($fh); return false;
+  if (!$fh) return false;
+  $wouldBlock=0;
+  if (@flock($fh,LOCK_EX|LOCK_NB,$wouldBlock)) return $fh;
+  $busy=$wouldBlock===1; fclose($fh); return false;
 }
 function pv_route_unlock($fh) { flock($fh,LOCK_UN); fclose($fh); }
 function pv_route_receipt_path($s,$id) {

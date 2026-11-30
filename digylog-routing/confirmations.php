@@ -140,7 +140,8 @@ function pv_route_execute($s,$cfg,$id,$job,$res) {
 function pv_route_work() {
   $idle=['ok'=>true,'worked'=>false];
   if (pv_route_epoch(pv_route_cfg())==='off') return $idle;
-  $s=pv_route_storage(); $lock=pv_route_lock($s); if (!$lock) return $idle;
+  $s=pv_route_storage(); $lock=pv_route_lock($s,$busy);
+  if (!$lock) return $busy ? $idle : ['ok'=>false,'err'=>'worker-lock'];
   try {
     if (pv_route_storage()!==$s) return ['ok'=>false,'err'=>'private-config'];
     $cfg=pv_route_cfg(); $epoch=pv_route_epoch($cfg); if ($epoch==='off' || pv_route_hold($cfg)!=='') return $idle;
@@ -165,6 +166,7 @@ function pv_route_work() {
       $o=$rows[$first]; $job=$o['_pvRoute']; $id=pv_route_id($o);
       $res=pv_route_prepare($s,$o,$job,$cfg,$roster);
     } finally { pv_route_unlock($fh); }
+    unset($data,$rows,$ids); // Do not retain the full queue while finish() re-reads the locked CRM.
     return pv_route_execute($s,$cfg,$id,$job,$res) ? ['ok'=>true,'worked'=>true,'remaining'=>$pending-1] : ['ok'=>false,'err'=>'result-save'];
   } finally { pv_route_unlock($lock); }
 }
@@ -176,12 +178,15 @@ function pv_route_after_commit($jobs,$activation=false) {
   if (function_exists('ignore_user_abort')) ignore_user_abort(true);
   try { $first=pv_route_work(); } catch (Throwable $e) { crm_audit('digylog-route | worker-interrupted'); return; }
   $jobs=1+($first['remaining'] ?? 0);
-  if ($jobs>1 && !empty($first['worked']) && ($activation || function_exists('fastcgi_finish_request') || function_exists('litespeed_finish_request'))) {
-    register_shutdown_function(function() use ($jobs) {
+  if ($jobs>1 && !empty($first['worked'])) {
+    // On shared mod_php/CGI a second saved row used to depend on the
+    // browser staying open. Allow one more bounded tick even without FPM.
+    $cap=$activation || function_exists('fastcgi_finish_request') || function_exists('litespeed_finish_request') ? 16 : 2;
+    register_shutdown_function(function() use ($jobs,$cap) {
       try {
         if (function_exists('fastcgi_finish_request')) fastcgi_finish_request(); elseif (function_exists('litespeed_finish_request')) litespeed_finish_request();
         $now=microtime(true); $until=min($now+12,($_SERVER['REQUEST_TIME_FLOAT'] ?? $now)+18);
-        for ($i=1;$i<min($jobs,16) && microtime(true)<$until;$i++) {
+        for ($i=1;$i<min($jobs,$cap) && microtime(true)<$until;$i++) {
           $r=pv_route_work(); if (empty($r['worked'])) break;
         }
       } catch (Throwable $e) { crm_audit('digylog-route | drain-interrupted'); }

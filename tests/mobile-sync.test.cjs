@@ -55,9 +55,28 @@ async function site(test, {rows = [row(1)], desktop = false, seed = {}, quota = 
   page.on('pageerror', error => errors.push(error.message));
   const db = {[orders]:wrap(rows), [users]:wrap([admin,agent]), paraveda_agent_names_v1:wrap([agent.agent,'Demo B']), paraveda_history_v1:wrap([])};
   await page.addInitScript(({seed, quota, orders, users}) => {
-    Object.entries(seed).forEach(([k, v]) => localStorage.setItem(k, JSON.stringify(v)));
+    if (!sessionStorage.getItem('seeded')) {
+      Object.entries(seed).forEach(([k, v]) => localStorage.setItem(k,typeof v==='string' && v.startsWith('PK1|') ? v : JSON.stringify(v)));
+      sessionStorage.setItem('seeded','1');
+    }
     window.PV_SYNC_MS = 60000; // tests trigger the same poll via the public refresh button
-    if (quota) {
+    window.nativeRead = Storage.prototype.getItem.bind(localStorage);
+    if (quota==='full' && !localStorage.getItem('unrelated-filler')) {
+      let value=''; // exhaust Chromium's real native quota without touching CRM keys
+      for (let step=1<<19;step>=1;step>>=1) for (;;) {
+        const next=value+'x'.repeat(step);
+        try { localStorage.setItem('unrelated-filler',next); value=next; } catch { break; }
+      }
+    }
+    if (quota==='abort') {
+      const put=IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put=function(...args){
+        const r=put.apply(this,args);
+        if (!window.allowDeviceWrites) r.addEventListener('success',()=>{try{this.transaction.abort()}catch{}});
+        return r;
+      };
+    }
+    if (quota===true || quota==='abort') {
       const nativeSet = Storage.prototype.setItem;
       Storage.prototype.setItem = function(k,v) {
         if (this === localStorage && (k === orders || k === users)) throw new DOMException('Full', 'QuotaExceededError');
@@ -75,6 +94,7 @@ async function site(test, {rows = [row(1)], desktop = false, seed = {}, quota = 
     if (req.method() === 'POST') {
       const body = req.postDataJSON(); writes.push(body);
       const result = onWrite && await onWrite(body,db);
+      if (result==='offline') return route.abort('internetdisconnected');
       return route.fulfill(result || {json:{ok:true,t,noop:'same'}});
     }
     if (url.searchParams.get('action') === 'boutique_names' && storesResponse) return route.fulfill(storesResponse);
@@ -162,10 +182,102 @@ test('explicit empty server list is valid; obsolete empty pending marker does no
   await visible(page,'Demo order 55');
 });
 
-test('quota-exhausted mobile browser can still sign in and read both users and orders for this session', async t => {
+test('native quota failure: order list and users both persist, without a memory-only warning', async t => {
   const {page} = await site(t,{quota:true,rows:[row(7)]});
   await login(page,agent); await visible(page,'Demo order 7');
-  assert.equal(await page.evaluate(()=>window.__pvStorageOK),false);
+  assert.equal(await page.evaluate(()=>window.PVDevice.checkpoint()),true);
+  assert.equal(await page.locator('#pv-sync-badge').getAttribute('data-device'),'ready');
+});
+
+test('full localStorage, 2,233 rows: cold sync + two edits across a lost ACK, offline reload and exact replay without clearing phone data', async ctx => {
+  const rows=Array.from({length:2233},(_,i)=>row(i+1,{agent:i<2?agent.agent:'Demo B',statut:'Appel-1',
+    adresse:'Fixture address '+i, produit:'Sample', ville:'Agadir', originLead:'Leader', remarques:'x'.repeat(620)}));
+  let offline=false, release, attempted=0, acknowledged=[];
+  const lostAck=new Promise(r=>{release=r});
+  const {page,writes,db}=await site(ctx,{rows,quota:'full',onRead:()=>offline?'offline':null,
+    onWrite:async(body,db)=>{
+      if (offline) return 'offline';
+      if(body.key!==orders)return;
+      if(!attempted++){await lostAck;return {body:'{'};} // no reliable acknowledgement
+      for (const o of body.d) { const i=db[orders].d.findIndex(r=>r.id===o.id); db[orders].d[i]=o; }
+      acknowledged.push(body); return {json:{ok:true,t:++db[orders].t}};
+    }});
+  await login(page,agent);await visible(page,'Demo order 1');
+  const fill=await page.evaluate(()=>window.nativeRead('unrelated-filler').length);assert.ok(fill>5000000);
+  const pending=['pv_outbox_'+orders,'pv_followup_'+orders];
+  try {
+    const sent=page.waitForRequest(r=>r.method()==='POST'&&r.postDataJSON()?.key===orders);
+    await page.locator('input[value="Demo order 1"]').fill('Edited first');
+    const first=(await sent).postDataJSON();assert.deepEqual(first.d.map(o=>o.id),[1]);
+    await page.locator('input[value="Demo order 2"]').fill('Edited second');
+    await page.waitForFunction(k=>localStorage.getItem(k)==='1',pending[1]);
+    assert.equal(await page.evaluate(()=>window.PVDevice.checkpoint()),true);
+    assert.deepEqual(await page.evaluate(k=>JSON.parse(localStorage.getItem(k)),pending[0]),first);
+    offline=true;release();
+    await page.getByText('محفوظ فالهاتف · فانتظار تأكيد السيرفر',{exact:true}).waitFor();
+    await page.reload(); // HTML reachable; API is still unavailable, native quota still full
+    await page.getByRole('button',{name:'فتح آخر نسخة فهاد الجهاز بلا اتصال'}).click();
+    await visible(page,'Edited first');await visible(page,'Edited second');
+    assert.equal(await page.evaluate(k=>JSON.parse(localStorage.getItem(k)).length,orders),2233);
+    assert.equal(await page.evaluate(k=>window.nativeRead(k),orders),null);
+    assert.equal(await page.evaluate(()=>window.nativeRead('unrelated-filler').length),fill);
+    assert.deepEqual(await page.evaluate(k=>JSON.parse(localStorage.getItem(k)),pending[0]),first);
+    await page.locator('input[value="Edited second"]').fill('Offline second');
+    await page.waitForFunction(k=>JSON.parse(localStorage.getItem(k)).some(o=>o.id===2&&o.nom==='Offline second'),orders);
+    assert.equal(await page.evaluate(()=>window.PVDevice.checkpoint()),true);
+    await page.reload();await page.getByRole('button',{name:'فتح آخر نسخة فهاد الجهاز بلا اتصال'}).click();
+    await visible(page,'Edited first');await visible(page,'Offline second');
+    offline=false;await refresh(page);
+    await page.waitForFunction(k=>!localStorage.getItem('pv_outbox_'+k)&&!window.__pvUnsynced(),orders);
+    assert.deepEqual(acknowledged[0],first,'replay exact earlier payload, not the downloaded snapshot');
+    assert.ok(acknowledged.some(p=>p.d.some(o=>o.id===2&&o.nom==='Offline second')),'older ACK cannot retire newer edits');
+    assert.deepEqual(db[orders].d.slice(0,2).map(o=>o.nom),['Edited first','Offline second']);
+    assert.equal(await page.evaluate(()=>window.PVDevice.checkpoint()),true);
+    assert.ok(writes.filter(p=>p.key===orders).every(p=>p.delta===1&&p.d.length<=2));
+  } finally { release(); }
+});
+
+test('aborted device transaction stays red and preserves the old native outbox; only commit makes the migrated copy durable',async ctx=>{
+  const edit=row(11,{nom:'Legacy queued edit'}),payload={key:orders,d:[edit],t,ct:t,delta:1,rs:0};
+  const packed='PK1|'+JSON.stringify([edit]).replace(/"id":/g,'"#15":').replace(/"nom":/g,'"#21":');
+  const {page}=await site(ctx,{quota:'abort',onRead:()=>'offline',seed:{[orders]:packed,[users]:[admin,agent],[session]:agent.id,
+    ['ct_'+orders]:t,['ct_'+users]:t,pv_pending_keys:[orders],pv_outbox_keys:[orders],['pv_outbox_'+orders]:payload}});
+  await page.getByRole('button',{name:'فتح آخر نسخة فهاد الجهاز بلا اتصال'}).click();await visible(page,'Legacy queued edit');
+  await page.getByText('⚠️ ما تحفّظاتش نسخة فالهاتف — خليه مفتوح ومتّصل',{exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>window.PVDevice.checkpoint()),false);
+  assert.deepEqual(await page.evaluate(k=>JSON.parse(window.nativeRead(k)),'pv_outbox_'+orders),payload);
+  assert.equal(await page.evaluate(()=>{window.allowDeviceWrites=true;return window.PVDevice.checkpoint()}),true);
+  assert.equal(await page.evaluate(k=>window.nativeRead(k),'pv_outbox_'+orders),null);
+  await page.reload();await page.getByRole('button',{name:'فتح آخر نسخة فهاد الجهاز بلا اتصال'}).click();
+  await visible(page,'Legacy queued edit');assert.deepEqual(await page.evaluate(k=>JSON.parse(localStorage.getItem(k)),'pv_outbox_'+orders),payload);
+});
+
+test('a malformed persisted outbox is not deleted or replayed as a downloaded order',async ctx=>{
+  const {page,writes}=await site(ctx,{seed:{[orders]:[row(8)],[users]:[agent,admin],[session]:agent.id,
+    ['ct_'+orders]:t,['ct_'+users]:t,pv_pending_keys:[orders],pv_outbox_keys:[orders],['pv_outbox_'+orders]:'incomplete'}});
+  await page.getByText('⚠️ تعديل معلّق ما تقراش — ما تمسحش البيانات',{exact:true}).waitFor();
+  await visible(page,'Demo order 8');await refresh(page);
+  assert.equal(await page.evaluate(k=>JSON.parse(localStorage.getItem('pv_outbox_'+k)),orders),'incomplete');
+  assert.ok(!writes.some(p=>p.key===orders));
+});
+
+test('blank Tracking cells show the server Num, API mismatch/off/hold, worker errors, or the saved reason; no synthetic Tracking or follow-up',async ctx=>{
+  const id=1796000000000101, id2=id+1, rows=[id,id2].map((n,i)=>row(n,{agent:'Meryam',originLead:'Leader',idCmd:'1',statut:'Confirmé',prix:i?190:350,qte:1,telephone:'0600000000',ville:'Agadir',adresse:'Fixture',produit:'Item'}));
+  let mode='',hold='',dbRef;
+  const headers=()=>({'X-PV-Digylog':mode,'X-PV-Route-Version':'3.3',...(hold?{'X-PV-Route-Hold':hold}:{})});
+  const {page,db,writes}=await site(ctx,{rows,seed:{[session]:admin.id},onRead:()=>mode?{json:dbRef,headers:headers()}:null,
+    onWrite:p=>p.action==='digylog_route_work'?{status:503,body:''}:null});dbRef=db;
+  const note=n=>page.locator('.pv-route-note').filter({hasText:'Num '+n});
+  await note(id).getByText('نسخة API ديال الربط ما تأكداتش').waitFor();
+  mode='off';await refresh(page);await note(id2).getByText('الإرسال التلقائي موقوف').waitFor();
+  mode='a'.repeat(24);hold='http-403';await refresh(page);await note(id).getByText('الربط موقوف · http-403').waitFor();
+  assert.ok(!writes.some(p=>p.action==='digylog_route_work'));
+  hold='';db[orders].d[1]._pvRoute={state:'review',reason:'no-num',store:'Slim-Bio-MR',epoch:mode};
+  await refresh(page);await note(id2).getByText('خاص التحقق فـDigylog · no-num').waitFor();
+  await note(id).getByText('تعذّرت معالجة الطابور · HTTP 503').waitFor();
+  db[orders].d[0]._pvRoute={state:'waiting',reason:'bad-phone',epoch:mode};await refresh(page);await note(id).getByText('راجع معلومات الطلبية · bad-phone').waitFor();
+  assert.ok(!writes.some(p=>p.digylogConfirm||p.action==='digylog_order_status'));
+  assert.ok(db[orders].d.every(o=>!o.tracking&&!o.livraison));
 });
 
 test('desktop admin keeps a saved custom period and sees server rows without the mobile card layout', async t => {
@@ -336,7 +448,7 @@ test('offline warm start: protect the queued order; a truncated write ACK is not
   await visible(page,'Unsynced fixture');
   assert.equal(writes.length,0);
   offline=false; await refresh(page);
-  await page.waitForFunction(()=>document.querySelector('#pv-sync-badge').textContent.includes('الشبكة'));
+  await page.waitForFunction(()=>document.querySelector('#pv-sync-badge').textContent.includes('فانتظار تأكيد السيرفر'));
   assert.deepEqual(await page.evaluate(k=>JSON.parse(localStorage.getItem('pv_outbox_'+k)),orders),delta);
   await visible(page,'Demo order 2');
   await visible(page,'Unsynced fixture');

@@ -11,12 +11,23 @@ from zipfile import ZipFile
 from build_mobile_update import ROOT, fix_index, replace_exact as patch, replace_section, write_overlay
 from build_tracking_update import add_tracking
 from build_digylog_view import view_api, view_index
+from build_device_update import device_index
 
 SRC = ROOT / 'digylog-routing'
 
 
 def route_index(html):
-    html = patch(html, 'async function pvReadSnapshot()', (SRC / 'intent.js').read_text() + '\nasync function pvReadSnapshot()')
+    html = device_index(html)
+    html = patch(html, 'async function pvReadSnapshot()', (SRC / 'grid-state.js').read_text() + (SRC / 'intent.js').read_text() + '\nasync function pvReadSnapshot()')
+    html = patch(html, 'const pvViewer=usePvParcelViewer();', 'ee.useSyncExternalStore(pvRouteSubscribe,pvRouteSeq);const pvViewer=usePvParcelViewer();')
+    html = patch(html, 'function PvAdminTrackingCell({value, style, onSave, onCopy, onView})',
+                 'function PvAdminTrackingCell({row, value, style, onSave, onCopy, onView})')
+    html = patch(html, 's.jsx(PvAdminTrackingCell,{value:se.tracking,', 's.jsx(PvAdminTrackingCell,{row:se,value:se.tracking,')
+    html = patch(html, "return s.jsx('td', {className: 'pv-track-cell', 'data-field': 'tracking',\n    style: {...style, minWidth: 125}, children: content});",
+                 "return s.jsxs('td', {className: 'pv-track-cell', 'data-field': 'tracking',\n    style: {...style, minWidth: 125}, children: [content,s.jsx(PvRouteNote,{row})]});")
+    html = patch(html, '<style id="pv-parcel-dialog-style">', '''<style id="pv-route-grid-style">
+.pv-route-note{display:grid;gap:2px;margin:3px auto;max-width:170px;text-align:center;color:#684326;font:600 11px/1.4 system-ui;white-space:normal;overflow-wrap:anywhere}.pv-route-note bdi{font-size:10px;color:#475569;user-select:all}
+</style><style id="pv-parcel-dialog-style">''')
     html = patch(html, '__pvCheckSkew(response);\n      return;', '__pvCheckSkew(response);\n      pvRouteObserve(response);\n      return;')
     html = patch(html, 'const applied = new Set(ig(data));', 'pvRouteObserve(response, data);\n    const applied = new Set(ig(data));')
     html = patch(html, 'if(d[String(r.id)]!==__pvRowHash(r))out.push(r)', 'if(d[String(r.id)]!==__pvRowHash(r)||pvRouteNeedsCommit(r.id))out.push(r)')
@@ -51,7 +62,7 @@ def route_intakes(api):
         else:
             out = patch(out, '  $cur[] = $o;', '  $pvJobs=pv_route_intake($o,pv_route_intake_context($data));\n  $cur[] = $o;')
         check = "  if (!$ok) crm_out(array('ok'=>false, 'err'=>'write-failed'), 500);"
-        api = patch(api, part, patch(out, check, check + '\n  pv_route_after_commit($pvJobs);'))
+        api = patch(api, part, patch(out, check, check + '\n  unset($data,$cur,$keys);\n  pv_route_after_commit($pvJobs);'))
     return api
 
 
@@ -75,7 +86,27 @@ def route_api(api, owner_code):
     foreach (array_keys($stores) as $name) if (isset($routes[crm_agent_key($name)])) unset($stores[$name]);
     foreach ($routes as $r) if ($r['store']!=='') $stores[$r['name']]=$r['store'];
     crm_out(array('ok'=>true, 'stores'=>$stores));""")
-    api = patch(api, '  $__sig  = crm_data_sig();', "  header('X-PV-Digylog: ' . pv_route_epoch(pv_route_cfg()));\n  $__sig  = crm_data_sig();")
+    api = patch(api, '  $__sig  = crm_data_sig();', """  $routeCfg=pv_route_cfg();
+  $routeHold=!empty($routeCfg['broken'])?'private-config':pv_route_hold($routeCfg);
+  $routePublic=['version'=>'3.3','epoch'=>pv_route_epoch($routeCfg),'hold'=>preg_match('/^[a-z0-9-]{1,36}$/D',$routeHold)?$routeHold:''];
+  header('X-PV-Digylog: ' . $routePublic['epoch']);
+  header('X-PV-Route-Version: ' . $routePublic['version']);
+  if ($routePublic['hold']!=='') header('X-PV-Route-Hold: ' . $routePublic['hold']);
+  $__sig = md5(crm_data_sig().'|'.json_encode($routePublic));""")
+    # Hosts/proxies may strip custom response headers. Put only the public
+    # capability in the authenticated GET envelope (not a row or a file on
+    # disk). Activation, pause and hold transitions now invalidate this ETag.
+    api = patch(api, '  $__body = json_encode($data, JSON_UNESCAPED_UNICODE);',
+                "  if (isset($data['paraveda_orders_v5']['d'])) $data['paraveda_orders_v5']['routing']=$routePublic;\n  $__body = json_encode($data, JSON_UNESCAPED_UNICODE);")
+    # A forced read used to keep the previous decoded database alive while
+    # decoding both primary and mirror. Release it BEFORE acquiring the next
+    # snapshot, not after an attempted allocation. No change to merge/locks.
+    api = patch(api, '  static $cache = null;\n  if (!$force && $cache !== null)',
+                '  static $cache = null;\n  if ($force) $cache=null;\n  if (!$force && $cache !== null)')
+    api = patch(api, '  $data = crm_read_raw(true);\n  $prevT = isset($data[$k]',
+                '  unset($__cur0,$cur);\n  $data = crm_read_raw(true);\n  $prevT = isset($data[$k]')
+    api = patch(api, '  return crm_journal_replay(crm_migrate_keys($j));',
+                '  unset($m,$s,$mv);\n  return crm_journal_replay(crm_migrate_keys($j));')
     api = patch(api, "  if ($fh) @flock($fh, LOCK_EX);\n\n  // PERF v3.90:", """  if ($k === 'paraveda_orders_v5') {
     if (!$fh || !@flock($fh, LOCK_EX)) crm_out(array('ok'=>false,'err'=>'order-lock'),503);
   } elseif ($fh) @flock($fh, LOCK_EX);
@@ -83,7 +114,10 @@ def route_api(api, owner_code):
   // PERF v3.90:""")
     api = patch(api, 'if ($prevJson === $newJson) {', 'if ($prevJson === $newJson && !($IS_DELTA && pv_route_finishing($b,$__byId))) {')
     api = patch(api, '  $pushBy = ($k', "  $pvJobs = ($k === 'paraveda_orders_v5' && is_array($d)) ? pv_route_capture($d,$__storedO ?? array(),$data,$b) : 0;\n  $pushBy = ($k")
-    api = patch(api, '  crm_audit("write | $k | t=$effT', '  pv_route_after_commit($pvJobs);\n  crm_audit("write | $k | t=$effT')
+    api = patch(api, '  crm_audit("write | $k | t=$effT | bytes=" . strlen($newJson));', '''  $bytes=strlen($newJson);
+  unset($data,$d,$__stored,$__storedO,$__byId,$prevJson,$newJson,$b,$raw,$__f);
+  pv_route_after_commit($pvJobs);
+  crm_audit("write | $k | t=$effT | bytes=" . $bytes);''')
     # Optional unattended tick for an idle site. Strictly local CLI — never a
     # URL with a key, self-HTTP loop, detached daemon or re-enabled legacy sender.
     entry = "$m = $_SERVER['REQUEST_METHOD'] ?? 'GET';"
@@ -102,7 +136,8 @@ def route_api(api, owner_code):
 def route_admin(sync):
     if not re.fullmatch(r'[A-Za-z0-9._-]{8,256}', sync):
         raise ValueError('Unsupported deployment setting')
-    return patch((SRC / 'admin.html').read_text(), '__PV_SYNC__', sync)
+    html = patch((SRC / 'admin.html').read_text(), '/* @pv-device-db */', (ROOT / 'mobile-fix/device-db.js').read_text())
+    return patch(html, '__PV_SYNC__', sync)
 
 
 def build(archive, output, code, index=None, api=None):

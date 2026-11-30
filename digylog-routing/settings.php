@@ -119,7 +119,7 @@ function pv_route_admin($b) {
     }
     usort($recent,function($a,$b){return $b['at']<=>$a['at'];});
     $proposed=$cfg; foreach ($roster as $k=>$r) $proposed['stores'][$k]=$r['store'];
-    crm_out(['ok'=>true,'routingVersion'=>3,'reviewVersion'=>1,'agents'=>array_values($roster),'enabled'=>pv_route_epoch($cfg)!=='off',
+    crm_out(['ok'=>true,'routingVersion'=>3,'reviewVersion'=>1,'deviceVersion'=>1,'agents'=>array_values($roster),'enabled'=>pv_route_epoch($cfg)!=='off',
       'counts'=>pv_route_counts($data,$proposed,$roster),'hold'=>pv_route_hold($cfg),
       'revision'=>$cfg['revision'] ?? '', 'network'=>(int)($cfg['network'] ?? pv_route_legacy()['network'] ?? 1),
       'hasToken'=>pv_route_token($cfg)!=='', 'envToken'=>trim((string)getenv('DIGYLOG_API_TOKEN'))!=='', 'recent'=>array_slice($recent,0,30)]);
@@ -136,6 +136,7 @@ function pv_route_admin($b) {
   if ($code==='' || !hash_equals(PV_ROUTE_OWNER_SHA256,hash('sha256',$code))) crm_out(['ok'=>false,'err'=>'owner-code'],403);
   if (($b['revision'] ?? null)!==($cfg['revision'] ?? '')) crm_out(['ok'=>false,'err'=>'stale-settings'],409);
   if ($op==='recover-absent') {
+    unset($data);
     $r=pv_route_recover_absent($b,$id); crm_out($r,$r['ok']?200:409);
   }
   if ($op==='enable' && ($b['scope'] ?? '')!==PV_ROUTE_SCOPE) crm_out(['ok'=>false,'err'=>'scope-required'],422);
@@ -187,6 +188,7 @@ function pv_route_admin($b) {
   if ($cfg!==$latest || $op==='enable') $cfg['revision']=bin2hex(random_bytes(12));
   $ok=pv_route_storage()===$storage && pv_route_write($storage,$storage['config'],$cfg) && pv_route_cfg()===$cfg;
   pv_route_unlock($lock);
+  unset($data);
   if ($ok && $cfg['enabled']) pv_route_after_commit(16,true); // enrol existing rows now, no status edit / browser reload required
   crm_out($ok ? ['ok'=>true,'enabled'=>$cfg['enabled']] : ['ok'=>false,'err'=>'private-dir'],$ok?200:503);
 }

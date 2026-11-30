@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {createDemo} from './runtime.mjs';
+import {setPhpIniEntries} from '@php-wasm/universal';
 
 const expected={Nadia:'Inove-shop-ND',Somia:'Inove-shop-SM',Hafida:'agent-10',Hajar:'Slim-Bio-HJ',Meryam:'Slim-Bio-MR'};
 const orders='paraveda_orders_v5', users='paraveda_users_v1';
@@ -59,8 +60,11 @@ test('owner settings: exact five, current accounts even without orders, no ghost
   assert.equal(labels.Nadia,'Inove-shop-ND');assert.equal(labels.Somia,'Inove-shop-SM');assert.doesNotMatch(JSON.stringify(labels),/PRIVATE-SESSION|fixture-not-a-real-key/);
   assert.deepEqual(f.read('digylog_cfg.json'),legacy);assert.deepEqual(f.read('crm_data.json'),raw);
   assert.doesNotMatch(JSON.stringify(await f.page()),/fixture-not-a-real-key|PRIVATE-SESSION|password|preview-only|keyHash|apiToken|preview-owner-code-only/);
-  const g=await f.run();await f.operate('pause');const notModified=await f.run(null,{...H,'If-None-Match':g.headers.etag[0]});
-  assert.equal(notModified.httpStatusCode,304);assert.equal(notModified.headers['x-pv-digylog'][0],'off');
+  const g=await f.run();await f.operate('pause');const paused=await f.run(null,{...H,'If-None-Match':g.headers.etag[0]});
+  assert.equal(paused.httpStatusCode,200);assert.equal(paused.headers['x-pv-digylog'][0],'off');
+  assert.deepEqual(paused.json[orders].routing,{version:'3.3',epoch:'off',hold:''});
+  assert.equal((await f.run(null,{...H,'If-None-Match':paused.headers.etag[0]})).httpStatusCode,304);
+  assert.equal(f.read('crm_data.json')[orders].routing,undefined);
 });
 
 test('five interactive confirmations including a confirmed draft publish and new live order: exact store, single POST, matched Tracking, no BL or replay',async t=>{
@@ -69,7 +73,7 @@ test('five interactive confirmations including a confirmed draft publish and new
   const confirmed=Object.keys(expected).map((agent,i)=>f.change(f.row(7000+i)||newRow(7000+i,agent),{statut:'Confirmé',_d:0}));
   const events=Object.fromEntries(confirmed.map((o,i)=>[o.id,f.event(o,9010+i,epoch)]));
   const delta=f.post(confirmed,events);assert.equal((await f.run(delta)).json.ok,true);
-  assert.equal(f.attempts().length,1,'first confirmation handled after commit, without any other browser request');
+  assert.equal(f.attempts().length,2,'two local-CGI ticks after commit, without another browser request');
   // Same delta/outbox delivered twice, plus other browsers helping with the queue.
   assert.equal((await f.run(delta)).json.ok,true);
   for(let i=0;i<7;i++)await f.work();assert.equal(f.attempts().length,5);
@@ -86,6 +90,40 @@ test('five interactive confirmations including a confirmed draft publish and new
   await f.run(f.post([f.change(f.row(7000),{livraison:'Retour'})],{}));await f.run(delta);await f.work();
   assert.equal(f.row(7000).livraison,'Retour');assert.equal(f.attempts().length,5);
   const status=await f.run({action:'digylog_order_status',orderId:7000,tracking:'DEMO-NEW-7000'});assert.equal(status.json.order.status,'Non envoyée');
+});
+
+test('64 MiB PHP, primary+mirror, 2,233 live + 900 tombstones: one acknowledged save registers BOTH Meryam rows without a poll',async t=>{
+  const f=await fixture(t,()=>{},{restricted:false});await f.operate('enable');
+  const n=2233, base=1796000000000000, old=Date.now()-500000;
+  const db=f.read('crm_data.json');
+  db[orders].d=Array.from({length:n+900},(_,i)=>{
+    const target=i===n-1||i===n-2;
+    const core={nom:'Synthetic '+i,produit:'Article de démonstration',ville:i%2?'Agadir':'Laayoune',prix:i%2?350:190,
+      adresse:'Adresse fictive '+i,telephone:i%2?'0600000000':'0700000000',dateCreation:'2026-11-29',dateConfirmation:'2026-11-29',
+      statut:target?'Appel-1':'Confirmé',agent:'Meryam',remarques:'note de test '.repeat(5),idCmd:'1',originLead:'Leader',qte:1};
+    return {id:base+i,_u:old,_f:Object.fromEntries(Object.keys(core).map(k=>[k,old])),...core,
+      tracking:target?'':'DEMO-'+i,livraison:target?'':'Livrée',waitingExitedAgent:'Meryam',waitingExitedClient:core.nom,
+      waitingExitedProduct:core.produit,waitingExitedStatus:'Confirmé',waitingExitedQty:1,waitingExitedAt:old,waitingExitedDate:'2026-11-29',
+      waitingExitedBy:'fixture',commission:20,upsell:0,carosellFlag:'',carousell:'',link:'',motif:'',dateExp:'',dateLiv:'',fees:'',...(i>=n?{_del:1}:{})};
+  });
+  db[orders].t=Date.now();f.put('crm_data.json',db);f.php.mkdir('/crm-paraveda-data');
+  f.php.writeFile('/crm-paraveda-data/crm_data.json',JSON.stringify(db));
+  const rows=db[orders].d.slice(n-2,n).map(o=>f.change(o,{statut:'Confirmé'}));
+  const carrier=f.read('.demo-routing.json');carrier.expectRow=Object.fromEntries(rows.map(o=>[o.id,{phone:o.telephone,price:o.prix,city:o.ville,
+    store:'Slim-Bio-MR',refs:[{designation:o.produit,quantity:1}]}]));f.put('.demo-routing.json',carrier);
+  await setPhpIniEntries(f.php,{memory_limit:'64M'});
+  const delta=f.post(rows), result=await f.run(delta);assert.equal(result.httpStatusCode,200);assert.equal(result.json.ok,true);
+  assert.deepEqual(f.attempts().map(a=>a.num).sort(),rows.map(o=>String(o.id)).sort(),'no second save, browser tick or cron');
+  const snap=await f.run();assert.equal(snap.headers['x-pv-route-version'][0],'3.3');
+  assert.equal(snap.json[orders].d.length,3133);
+  for (const o of rows) {
+    const saved=snap.json[orders].d.find(r=>r.id===o.id);
+    assert.deepEqual([saved.idCmd,saved._pvRoute.state,saved._pvRoute.store,saved.tracking,saved.livraison,saved.statut],
+      ['1','created','Slim-Bio-MR','DEMO-NEW-'+o.id,'Expédier vers','Confirmé']);
+    assert.equal(f.read('.demo-carrier.json')['/order/'+saved.tracking+'/infos'][1].status,'Non envoyée');
+  }
+  assert.ok(f.attempts().every(a=>a.status===0&&a.mode===1&&a.checkDuplicate===1));
+  assert.equal((await f.run(delta)).json.ok,true);assert.equal((await f.work()).json.worked,false);assert.equal(f.attempts().length,2);
 });
 
 test('saved eligible rows need no intent; stale/foreign interactive edits, tracking and drafts are guarded, client metadata cannot pick the store',async t=>{
@@ -155,9 +193,9 @@ test('private host key, pause suppresses work, and verified reactivation resumes
   assert.equal((await f.page()).hasToken,false);assert.equal((await f.operate('enable')).err,'no-digylog-token');
   const legacy=f.read('digylog_cfg.json');assert.equal((await f.operate('enable',{apiToken:'fixture-not-a-real-key'})).enabled,true);
   const epoch=await f.epoch();const all=[9300,9301,9302].map(id=>f.change(f.row(id),{statut:'Confirmé'}));
-  await f.run(f.post(all,Object.fromEntries(all.map(o=>[o.id,f.event(o,9011,epoch)]))));assert.equal(f.attempts().length,1);
-  await f.operate('pause');assert.equal((await f.work()).json.worked,false);assert.equal(f.attempts().length,1);
-  assert.deepEqual((await f.page()).recent.map(x=>x.state).sort(),['created','paused','paused']);
+  await f.run(f.post(all,Object.fromEntries(all.map(o=>[o.id,f.event(o,9011,epoch)]))));assert.equal(f.attempts().length,2);
+  await f.operate('pause');assert.equal((await f.work()).json.worked,false);assert.equal(f.attempts().length,2);
+  assert.deepEqual((await f.page()).recent.map(x=>x.state).sort(),['created','created','paused']);
   await f.operate('enable');assert.notEqual(await f.epoch(),epoch);await f.work();assert.equal(f.attempts().length,3);
   for(const id of [9300,9301,9302])assert.equal(f.row(id).tracking,'DEMO-NEW-'+id);assert.deepEqual(f.read('digylog_cfg.json'),legacy);
   const status=await f.run({action:'digylog_order_status',orderId:9302,tracking:'DEMO-NEW-9302'});assert.equal(status.json.order.status,'Non envoyée');

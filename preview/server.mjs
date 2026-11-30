@@ -44,7 +44,7 @@ const server=createServer(async (req,res)=>{
       for(const k of ['content-type','x-sync-token','if-none-match','sec-fetch-site'])if(typeof req.headers[k]==='string')headers[k]=req.headers[k];
       const result=await php.run({scriptPath:'/demo/api.php',relativeUri:'/api.php'+url.search,method:req.method,headers,body});
       // Forward only the same-origin snapshot protocol, no PHP source or diagnostics.
-      for(const k of ['content-type','etag','x-crm-time','x-crm-date','x-pv-digylog','content-disposition'])if(result.headers[k]?.[0])res.setHeader(k,result.headers[k][0]);
+      for(const k of ['content-type','etag','x-crm-time','x-crm-date','x-pv-digylog','x-pv-route-version','x-pv-route-hold','content-disposition'])if(result.headers[k]?.[0])res.setHeader(k,result.headers[k][0]);
       res.writeHead(result.httpStatusCode);res.end(result.bytes);
     } finally {inFlight--;}
   } catch {

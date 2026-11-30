@@ -206,7 +206,7 @@
   </head>
   <body>
     <header>
-      <b dir="ltr">Paraveda / Digylog v3.2</b>
+      <b dir="ltr">Paraveda / Digylog v3.3</b>
       <a href="index.html">الرجوع للـCRM</a>
     </header>
     <main>
@@ -298,8 +298,9 @@
       </div>
     </main>
     <script>
-      (() => {
+      (async () => {
         'use strict';
+        /* @pv-device-db */
         const SYNC = '__PV_SYNC__',
           $ = (id) => document.getElementById(id);
         let revision = '',
@@ -309,6 +310,7 @@
           'bad-num': 'دخل Num كامل بالأرقام من آخر نتائج المزامنة.',
           'check-required': 'خاص التأكد من عدم وجود الطلبية فـDigylog وكتابة نفس Num.',
           'stale-review': 'تبدّلات الطلبية من بعد الفحص. عاود «شوف سبب التوقف» وتأكد من المعطيات.',
+          'worker-lock': 'السيرفر ما قدرش يفتح قفل معالجة الطابور. خلّي الطلبيات كيف ما هي وراجع صلاحية كتابة ملفات الربط فالهوست.',
           'queue-save': 'ما تحفّظاتش المعالجة فالـCRM. ما تعاودش إنشاء الطلبية يدوياً.',
           'result-save': 'نتيجة المحاولة ما تأكداتش فالـCRM. تحقق من نفس Num فـDigylog؛ ما تعاودش الإرسال.',
           token: 'الاتصال ديال CRM مرفوض. دخل من نفس رابط CRM.',
@@ -390,7 +392,7 @@
         }
         function render(j) {
           if (j.routingVersion !== 3) throw new Error('هاد التحديث ديال المعالجة خاص بالـCRM اللي فيه مزامنة v3. راجع نسخة التركيب قبل أي تغيير.');
-          if (j.reviewVersion !== 1) throw new Error('صفحة المعالجة كتحتاج api.php ديال v3.2 فالمجلد نفسه. ما تعاودش التفعيل.');
+          if (j.reviewVersion !== 1 || j.deviceVersion !== 1) throw new Error('هاد الصفحة كتحتاج api.php ديال v3.3 فالمجلد نفسه. ما تعاودش التفعيل.');
           revision = j.revision;
           $('pause').hidden = !j.enabled;
           $('network').value = j.network;
@@ -507,7 +509,7 @@
             await call('work');
             const j = await call('get');
             if (!busy && j.revision === rev && revision === rev) renderActivity(j); // don't clobber unsaved owner inputs
-          } catch { if (!busy) pumpTimer = setTimeout(pump, 15000); }
+          } catch(e) { if (!busy) { say($('hold'),e.message||'تعذّرت معالجة الطابور.',false); pumpTimer = setTimeout(pump, 15000); } }
         }
         function controls(on) {
           busy = on;
@@ -571,8 +573,19 @@
         for (const op of ['enable', 'test', 'pause']) $(op).onclick = () => act(op);
         $('refresh').onclick = () => act('get');
         try {
-          const sid = localStorage.getItem('paraveda_session_v1'),
-            users = JSON.parse(localStorage.getItem('paraveda_users_v1') || '[]');
+          const keys=['paraveda_session_v1','paraveda_users_v1'];
+          const db=await pvOpenDeviceDB();
+          // If the native quota was full, one or both keys live in the
+          // device DB. Read only these two values, not the order cache.
+          let pair=keys.map(k=>localStorage.getItem(k));
+          if (db) try {
+            pair=await new Promise((resolve,reject)=>{
+              const tx=db.transaction('kv'), kv=tx.objectStore('kv'), result=pair.slice();
+              keys.forEach((k,i)=>{ const r=kv.get(k); r.onsuccess=()=>{ if(r.result!==undefined) result[i]=r.result; }; });
+              tx.oncomplete=()=>resolve(result); tx.onabort=reject;
+            });
+          } finally { db.close(); }
+          const sid=pair[0], users=JSON.parse(pair[1]||'[]');
           adminId = users.find((u) => !u._del && u.role === 'admin' && String(u.id) === String(sid))?.id;
         } catch {}
         if (adminId == null) {
