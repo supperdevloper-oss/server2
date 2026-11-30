@@ -280,23 +280,32 @@ test('a malformed persisted outbox is not deleted or replayed as a downloaded or
   assert.ok(!writes.some(p=>p.key===orders));
 });
 
-test('blank Tracking cells show the server Num, API mismatch/off/hold, worker errors, or the saved reason; no synthetic Tracking or follow-up',async ctx=>{
-  const id=1796000000000101, id2=id+1, rows=[id,id2].map((n,i)=>row(n,{agent:'Meryam',originLead:'Leader',idCmd:'1',statut:'Confirmé',prix:i?190:350,qte:1,telephone:'0600000000',ville:'Agadir',adresse:'Fixture',produit:'Item'}));
-  let mode='',hold='',dbRef;
-  const headers=()=>({'X-PV-Digylog':mode,'X-PV-Route-Version':'3.3',...(hold?{'X-PV-Route-Hold':hold}:{})});
-  const {page,db,writes}=await site(ctx,{rows,seed:{[session]:admin.id},onRead:()=>mode?{json:dbRef,headers:headers()}:null,
-    onWrite:p=>p.action==='digylog_route_work'?{status:503,body:''}:null});dbRef=db;
-  const note=n=>page.locator('.pv-route-note').filter({hasText:'Num '+n});
-  await note(id).getByText('نسخة API ديال الربط ما تأكداتش').waitFor();
-  mode='off';await refresh(page);await note(id2).getByText('الإرسال التلقائي موقوف').waitFor();
-  mode='a'.repeat(24);hold='http-403';await refresh(page);await note(id).getByText('الربط موقوف · http-403').waitFor();
-  assert.ok(!writes.some(p=>p.action==='digylog_route_work'));
-  hold='';db[orders].d[1]._pvRoute={state:'review',reason:'no-num',store:'Slim-Bio-MR',epoch:mode};
-  await refresh(page);await note(id2).getByText('خاص التحقق فـDigylog · no-num').waitFor();
-  await note(id).getByText('تعذّرت معالجة الطابور · HTTP 503').waitFor();
-  db[orders].d[0]._pvRoute={state:'waiting',reason:'bad-phone',epoch:mode};await refresh(page);await note(id).getByText('راجع معلومات الطلبية · bad-phone').waitFor();
-  assert.ok(!writes.some(p=>p.digylogConfirm||p.action==='digylog_order_status'));
-  assert.ok(db[orders].d.every(o=>!o.tracking&&!o.livraison));
+test('COMONDES: only the saved tracking code or an empty cell, even for carried, review, queued and failed rows',async ctx=>{
+  const id=1796000000000101, epoch='a'.repeat(24);
+  const cases=[{livraison:'Expédier vers'}, {dlSent:1}, {dateExp:day}, {_pvRoute:{state:'created'}},
+    {tracking:' — ',_pvRoute:{state:'review',reason:'no-num'}}, {tracking:'–',_pvRoute:{state:'waiting',reason:'bad-phone'}},
+    {tracking:'-',_pvRoute:{state:'blocked'}}, {tracking:' ',_pvRoute:{state:'queued',epoch}}, {tracking:'00-aB9'}];
+  // Identical displayed IDs; neither Num, shipping evidence nor a receipt is a tracking code.
+  const rows=cases.map((fields,i)=>row(id+i,{idCmd:'1',statut:'Confirmé',agent:'Meryam',...fields}));
+  let mode='',hold='',host;
+  const {page,db,writes}=await site(ctx,{rows,seed:{[session]:admin.id},onRead:()=>mode?{json:host,headers:{
+    'X-PV-Digylog':mode,'X-PV-Route-Version':'3.3','X-PV-Route-Hold':hold}}:null,
+    onWrite:p=>p.action==='digylog_route_work'?{status:503,body:''}:null});host=db;
+  const cell=i=>page.locator('tr[data-fill-idx]').filter({has:page.locator(`td[data-field="nom"] input[value="Demo order ${id+i}"]`)}).locator('td[data-field="tracking"]');
+  async function checkCells(newCode='') {
+    for(let i=0;i<rows.length;i++)assert.equal(await cell(i).innerText(),i===8?'00-aB9':i===7?newCode:'');
+    assert.equal(await page.locator('.pv-route-note').count(),0);
+  }
+  await visible(page,'Demo order '+id);await checkCells();
+  mode='off';await refresh(page);await checkCells();
+  mode=epoch;hold='http-403';await refresh(page);await checkCells();assert.ok(!writes.some(p=>p.action==='digylog_route_work'));
+  const worker=page.waitForResponse(r=>r.request().method()==='POST' && r.request().postDataJSON().action==='digylog_route_work');
+  hold='';await refresh(page);assert.equal((await worker).status(),503);await checkCells();
+  // Simulate the next authenticated snapshot after verified writeback. No click and no resend to fill it.
+  const o=db[orders].d[7];o.tracking='007-mR';o._u=t+1;o._f={tracking:t+1};db[orders].t=t+1;
+  await refresh(page);await cell(7).getByRole('button',{name:'007-mR',exact:true}).waitFor();await checkCells('007-mR');
+  assert.ok(!writes.some(p=>p.key===orders||p.digylogConfirm||p.action==='digylog_order_status'));
+  assert.equal(writes.filter(p=>p.action==='digylog_route_work').length,1,'a failed worker still observes its backoff');
 });
 
 test('desktop admin keeps a saved custom period and sees server rows without the mobile card layout', async t => {
@@ -317,7 +326,7 @@ test('COMONDES: Tracking replaces Boutique in place and both filter menus and se
   assert.ok(!headings.includes('Boutique'));
   assert.equal(await cells.count(),2);
   const code=cells.getByRole('button',{name:'00-aB9',exact:true});
-  const empty=cells.getByRole('button',{name:'Tracking',exact:true});
+  const empty=cells.getByRole('button',{name:'Ajouter un numéro de tracking',exact:true});
   await code.waitFor(); await empty.waitFor();
   assert.deepEqual(await code.evaluate(el=>[el.closest('td').previousElementSibling.dataset.field,el.closest('td').nextElementSibling.dataset.field]),['livraison','upsell']);
   await page.context().grantPermissions(['clipboard-read','clipboard-write']);
@@ -441,7 +450,7 @@ test('phone: a blank Tracking cell is editable; pencil, cancel and save touch on
     assert.equal(o.statut,rows[id-1].statut||'');assert.equal(o.livraison,rows[id-1].livraison||'');
     assert.ok(!Object.hasOwn(o,'boutique'));
   };
-  await blank.getByRole('button',{name:'Tracking',exact:true}).click();
+  await blank.getByRole('button',{name:'Ajouter un numéro de tracking',exact:true}).click();
   await editor.fill(' 0007-b '); await save('Enter',2,'0007-b');
   await blank.getByRole('button',{name:'0007-b',exact:true}).waitFor();
   await filled.getByRole('button',{name:'Modifier le tracking'}).click();

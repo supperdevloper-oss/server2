@@ -148,9 +148,11 @@ test('already-active host behind a proxy stripping route headers: CRM automatica
   db[orderKey].t++;put('crm_data.json',db);
   const posts=[],errors=[],outside=[];
   const page=await openCrm(browser,php,files,posts,errors,outside,'admin',true,true);
-  for(const id of ids){
+  for(const [i,id] of ids.entries()){
     const code=page.getByRole('button',{name:'DEMO-NEW-'+id,exact:true});await code.waitFor({timeout:18000});
     const tr=page.locator('tr[data-fill-idx]').filter({has:code});
+    assert.equal(await tr.locator('td[data-field="nom"] input').inputValue(),'Meryam fixture '+i);
+    assert.equal(await tr.locator('td[data-field="tracking"]').innerText(),'DEMO-NEW-'+id);
     assert.equal(await tr.locator('td[data-field="livraison"] select').inputValue(),'Expédier vers');
     assert.equal(await tr.locator('td[data-field="statut"] select').inputValue(),'Confirmé');
   }

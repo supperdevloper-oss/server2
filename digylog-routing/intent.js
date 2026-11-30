@@ -93,6 +93,7 @@ function pvRouteAck(payload) {
     }
   }
 }
+let pvRouteWorkerFailed = false; // backoff only; worker state is not a Tracking value
 let pvRouteCapability = null; // only from this session's authenticated GET, never localStorage
 function pvRouteObserve(response, snapshot) {
   if (snapshot) {
@@ -104,14 +105,13 @@ function pvRouteObserve(response, snapshot) {
   // cohort. A 304 can only reuse the capability of an applied snapshot; PHP
   // now varies its ETag on epoch/hold too, and rechecks consent on every tick.
   const epoch=response.headers.get('X-PV-Digylog') ?? pvRouteCapability?.epoch ?? '';
-  pvRouteSee(snapshot,epoch,response.headers.get('X-PV-Route-Version') ?? pvRouteCapability?.version,
-    response.headers.get('X-PV-Route-Hold') ?? pvRouteCapability?.hold ?? '');
+  const hold=response.headers.get('X-PV-Route-Hold') ?? pvRouteCapability?.hold ?? '';
   pvRouteEpoch = /^[0-9a-f]{24}$/.test(epoch) ? epoch : 'off';
   try { localStorage.setItem('pv_digylog_epoch_v1', pvRouteEpoch); } catch {}
-  if (pvRouteEpoch === 'off' || pvRouteHold) { pvRoutePending = false; pvRouteTickStatus(''); return; }
+  if (pvRouteEpoch === 'off' || hold) { pvRoutePending = false; pvRouteWorkerFailed = false; return; }
   if (snapshot) pvRoutePending = (__pvUnwrap(snapshot[BIG]?.d) || []).some(o =>
     o?._pvRoute?.state === 'queued' && o._pvRoute.epoch === epoch);
-  if (pvRouteDraining || ((!pvRoutePending || pvRouteWorker) && Date.now() < pvRouteNextCheck)) return;
+  if (pvRouteDraining || ((!pvRoutePending || pvRouteWorkerFailed) && Date.now() < pvRouteNextCheck)) return;
   // An occasional authenticated, payload-free tick also recovers an interrupted
   // enable. The server re-reads the CRM; the browser never chooses rows or shops.
   pvRouteNextCheck = Date.now()+60000; pvRouteDraining = true;
@@ -119,13 +119,13 @@ function pvRouteObserve(response, snapshot) {
   fetch('api.php', {method:'POST', cache:'no-store', credentials:'same-origin', signal:controller.signal,
     headers:{'Content-Type':'application/json','X-Sync-Token':Rd},body:JSON.stringify({action:'digylog_route_work'})})
     .then(async r => {
-      if (!r.ok) throw new Error('HTTP '+r.status);
+      if (!r.ok) throw new Error('worker-unavailable');
       const j=await r.json();
-      if (!j?.ok || typeof j.worked!=='boolean') throw new Error(/^(?:queue-save|result-save|private-config|worker-lock|crm-busy)$/.test(j?.err)?j.err:'worker-reply');
-      pvRouteTickStatus('');
+      if (!j?.ok || typeof j.worked!=='boolean') throw new Error('worker-reply');
+      pvRouteWorkerFailed = false;
       if (j.worked) { pvInvalidateSnapshot(); setTimeout(pvRefresh, 650); }
-    }).catch(e => {
-      pvRouteTickStatus(/^(?:HTTP [0-9]{3}|queue-save|result-save|private-config|worker-lock|crm-busy|worker-reply)$/.test(e.message)?e.message:'connexion');
+    }).catch(() => {
+      pvRouteWorkerFailed = true;
       pvRouteNextCheck=Date.now()+15000;
     }).finally(() => { clearTimeout(timer); pvRouteDraining = false; });
 }

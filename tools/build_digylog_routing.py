@@ -18,16 +18,16 @@ SRC = ROOT / 'digylog-routing'
 
 def route_index(html):
     html = device_index(html)
-    html = patch(html, 'async function pvReadSnapshot()', (SRC / 'grid-state.js').read_text() + (SRC / 'intent.js').read_text() + '\nasync function pvReadSnapshot()')
-    html = patch(html, 'const pvViewer=usePvParcelViewer();', 'ee.useSyncExternalStore(pvRouteSubscribe,pvRouteSeq);const pvViewer=usePvParcelViewer();')
-    html = patch(html, 'function PvAdminTrackingCell({value, style, onSave, onCopy, onView})',
-                 'function PvAdminTrackingCell({row, value, style, onSave, onCopy, onView})')
-    html = patch(html, 's.jsx(PvAdminTrackingCell,{value:se.tracking,', 's.jsx(PvAdminTrackingCell,{row:se,value:se.tracking,')
-    html = patch(html, "return s.jsx('td', {className: 'pv-track-cell', 'data-field': 'tracking',\n    style: {...style, minWidth: 125}, children: content});",
-                 "return s.jsxs('td', {className: 'pv-track-cell', 'data-field': 'tracking',\n    style: {...style, minWidth: 125}, children: [content,s.jsx(PvRouteNote,{row})]});")
-    html = patch(html, '<style id="pv-parcel-dialog-style">', '''<style id="pv-route-grid-style">
-.pv-route-note{display:grid;gap:2px;margin:3px auto;max-width:170px;text-align:center;color:#684326;font:600 11px/1.4 system-ui;white-space:normal;overflow-wrap:anywhere}.pv-route-note bdi{font-size:10px;color:#475569;user-select:all}
-</style><style id="pv-parcel-dialog-style">''')
+    html = patch(html, 'async function pvReadSnapshot()', (SRC / 'intent.js').read_text() + '\nasync function pvReadSnapshot()')
+    # ADMIN / COMONDES: only the row's tracking field is display text. Keep
+    # the click/copy/edit controls (including a focusable, blank add button).
+    # This also patches matched older click-status inputs, without changing
+    # the historical tracking/view installers or storing normalized values.
+    html = patch(html, "  const code = String(value ?? '').trim();",
+                 "  const saved = String(value ?? '').trim();\n  const code = ['—','–','-'].includes(saved) ? '' : saved;")
+    html = patch(html, "placeholder: 'Tracking', defaultValue: original,", 'defaultValue: original,')
+    html = patch(html, "title: 'Ajouter un numéro de tracking', onClick: start, children: 'Tracking'",
+                 "'aria-label': 'Ajouter un numéro de tracking', style: {minHeight: 28}, onClick: start")
     html = patch(html, '__pvCheckSkew(response);\n      return;', '__pvCheckSkew(response);\n      pvRouteObserve(response);\n      return;')
     html = patch(html, 'const applied = new Set(ig(data));', 'pvRouteObserve(response, data);\n    const applied = new Set(ig(data));')
     html = patch(html, 'if(d[String(r.id)]!==__pvRowHash(r))out.push(r)', 'if(d[String(r.id)]!==__pvRowHash(r)||pvRouteNeedsCommit(r.id))out.push(r)')
