@@ -552,3 +552,69 @@ test('dedicated historical Tracking page endpoint cannot run price migrations, o
   for(const body of [{action:'digylog_route_work'},{action:'digylog_route_settings',op:'enable',ownerCode:fillOwner},{key:orders,d:[]}])assert.equal((await f.run(body,H,fillUrl)).httpStatusCode,422);
   assert.equal((await f.run(null,H,fillUrl)).httpStatusCode,405);assert.equal(f.php.readFileAsText('/demo/crm_data.json'),data);assert.deepEqual(f.attempts(),[]);assert.equal(f.php.fileExists('/demo/.city-price-cut-20261028.done'),false);
 });
+
+const phonePreview=(f,phones,more={})=>fillCall(f,'phone-preview',{phones,...more});
+const phoneApply=(f,phones,v,more={})=>fillCall(f,'phone-apply',{phones,proof:v.proof,until:v.until,confirmed:true,...more});
+const fakeTel=i=>'06'+String(i).padStart(8,'0');
+
+test('phone sync: global one-to-one join, half-pairs, drafts/tombstones, occupied codes and duplicate customers. No source references or carrier activity',async t=>{
+  const agent='Meryam',shop='Fixture Store',extras={1:{livraison:'Retour',dlSent:1,tracking:' — ',_f:{prix:17}},2:{tracking:'KEPT'},
+    4:{telephone:fakeTel(3)},10:{_del:1,tracking:'OLD-CODE'},12:{_d:1,telephone:fakeTel(11)},13:{telephone:'short'},
+    14:{trackingAlt:'OTHER'},15:{boutique:shop},16:{_pvRoute:{state:'queued'}},18:{telephone:'+212 (0) 7.00.00.00.18'},
+    19:{telephone:fakeTel(19)+' / '+fakeTel(20)},21:{id:9099},22:{id:9099},23:{telephone:'００２１２７００００００２３'},
+    24:{telephone:'+33 6 00 00 00 24'},30:{telephone:'٠٦٠٠٠٠٠٠٣٠'}};
+  const f=await fixture(t,db=>{db.custom_sheets_v1.d={Example:{headers:['A'],rows:[['unchanged']]}};db[orders].d=Array.from({length:31},(_,j)=>{let i=j+1;return newRow(9000+i,agent,{telephone:fakeTel(i),dateCreation:'2025-01-01',boutique:shop,...extras[i]})});});
+  const pair=(i,c,s='')=>[fakeTel(i),c,s], phones=[['+212 6 00 00 00 01','0000-a',shop],['00212600000001','0000-a',shop],pair(2,'DIFF'),pair(3,'MANY-CRM'),
+    pair(5,'MANY-1'),pair(5,'MANY-2'),pair(6,'SAME'),pair(7,'same'),pair(8,'HELD'),['','HELD',''],pair(9,'OLD-code'),
+    pair(11,'DRAFT-SHARED'),pair(14,'WRONG-ALIAS'),pair(15,'WRONG-SHOP','Other'),pair(16,'QUEUED'),pair(17,'INCOMPLETE'),pair(17,''),
+    ['700000018','M-18',''],pair(20,'MULTI-CRM'),pair(21,'DUP-ID-A'),pair(22,'DUP-ID-B'),['+212700000023','M-23',''],['0033600000024','FR-24',''],
+    pair(25,'KEPT'),pair(26,'G-26'),[fakeTel(26)+' / '+fakeTel(27),'UNKNOWN-OWNER',''],[fakeTel(28),'UNKNOWN-OWNER',''],pair(29,'212600000029'),
+    ['212600000030','M-30',''],pair(100,'OUTSIDE')].reverse();
+  const before=f.read('crm_data.json'),v=(await phonePreview(f,phones)).json;
+  assert.equal(v.phoneVersion,1,v.err);assert.equal(v.file.rows,phones.length);assert.equal(v.file.outside,1);assert.equal(v.file.incomplete,3);
+  assert.deepEqual(v.items.map(r=>r[2]),['ready','existing-different','crm-many','crm-many','file-many','shared-code','shared-code','shared-code','conflict','crm-many','bad-phone','legacy-conflict','store-check','in-flight','file-incomplete','ready','bad-phone','crm-many','row-check','row-check','ready','ready','conflict','file-incomplete','file-incomplete','shared-code','not-tracking','ready','absent']);
+  assert.match(v.items.find(r=>r[2]==='file-many')[1],/MANY-1/);assert.match(v.items.find(r=>r[2]==='file-many')[1],/MANY-2/);
+  assert.doesNotMatch(JSON.stringify(v),/0600000001|Fixture Store|preview-owner|Meryam|2025-01-01/);assert.deepEqual(f.read('crm_data.json'),before);
+  assert.deepEqual((await phoneApply(f,phones,v)).json,{ok:true,written:5});
+  const after=f.read('crm_data.json'),expected=new Map([[1,'0000-a'],[18,'M-18'],[23,'M-23'],[24,'FR-24'],[30,'M-30']]);
+  for(const [j,o] of before[orders].d.entries()){
+    const actual=after[orders].d[j],code=expected.get(j+1);if(!code){assert.deepEqual(actual,o);continue;}
+    const now=actual._f.tracking;assert.ok(now>o._u);assert.deepEqual(actual,{...o,tracking:code,_u:now,_f:{...o._f,tracking:now}});
+  }
+  assert.ok(after[orders].t>before[orders].t);assert.deepEqual({...after,[orders]:before[orders]},before);
+  assert.equal((await phoneApply(f,phones,v)).json.err,'stale-fill');assert.equal((await phonePreview(f,phones)).json.counts.ready,undefined);assert.deepEqual(f.attempts(),[]);
+});
+
+test('phone sync: reject wrong owner/admin, unsafe inputs, old/altered proofs; fresh under locks, outside-cohort receipt cannot create a fill',async t=>{
+  const f=await fixture(t,db=>{db[orders].d=[newRow(441,'Meryam',{telephone:fakeTel(1),statut:'Confirmé',originLead:'Leader'}),newRow(442,'Meryam',{telephone:fakeTel(2),livraison:'Retour'}),newRow(443,'Meryam',{telephone:fakeTel(3)})];},{restricted:false});
+  await f.operate('enable');assert.equal(f.attempts().length,1);const base=f.read('crm_data.json');base[orders].d[0].tracking='';f.put('crm_data.json',base);
+  const ledger=()=>['.pv-digylog-config.php','.pv-digylog-num-'+createHash('sha256').update('441').digest('hex')+'.php','.demo-attempts.json','.demo-carrier.json'].map(n=>f.php.readFileAsText('/demo/'+n));
+  const before=ledger(),phones=[[fakeTel(2),'EXPORT-B','']];
+  for(const n of ['.city-price-cut-20261028.done','.commission-cut-20261028.done'])f.php.unlink('/demo/'+n);
+  assert.equal((await phonePreview(f,phones,{ownerCode:'wrong'})).httpStatusCode,403);assert.equal((await phonePreview(f,phones,{adminId:9010})).httpStatusCode,403);
+  assert.equal((await f.run({action:'digylog_route_settings',op:'phone-preview',phones,ownerCode:fillOwner,adminId:9001},{...H,'Sec-Fetch-Site':'cross-site'},fillUrl)).httpStatusCode,403);
+  for(const invalid of [[],[['bad words','OK-1','']],[[fakeTel(2),'123E8','']],[[fakeTel(2),'malformed code','']],[[fakeTel(2),'OK-1',4]],[[fakeTel(2),'OK-1',{},'']]])assert.equal((await phonePreview(f,invalid)).httpStatusCode,422);
+  assert.equal((await phonePreview(f,phones,{pairs:[]})).httpStatusCode,422);
+  const view=(await phonePreview(f,phones)).json;assert.deepEqual(view.counts,{absent:2,ready:1});
+  assert.equal((await phoneApply(f,phones,view,{confirmed:false})).httpStatusCode,422);assert.equal((await phoneApply(f,phones,view,{until:1})).httpStatusCode,409);
+  assert.equal((await phoneApply(f,[[fakeTel(2),'OTHER','']],view)).json.err,'stale-fill');assert.equal((await fillApply(f,[['442','EXPORT-B']],view)).json.err,'stale-fill');
+  let db=structuredClone(base);db[orders].d[1]._f={tracking:Date.now()};f.put('crm_data.json',db);assert.equal((await phoneApply(f,phones,view)).json.err,'stale-fill');f.put('crm_data.json',base);
+  assert.equal((await phonePreview(f,[[fakeTel(2),'DEMO-NEW-441','']])).json.counts.conflict,1,'receipt on another row reserves the code');
+  assert.equal((await phonePreview(f,[[fakeTel(1),'OTHER','']])).json.counts.conflict,1,'an export cannot override a different receipt');
+  f.php.mkdir('/crm-paraveda-data');db=structuredClone(base);db[orders].t+=2000;db[orders].d[2].telephone=fakeTel(2);f.php.writeFile('/crm-paraveda-data/crm_data.json',JSON.stringify(db));
+  assert.equal((await phoneApply(f,phones,view)).json.err,'stale-fill');assert.equal((await phonePreview(f,phones)).json.counts['crm-many'],2);assert.deepEqual(f.read('crm_data.json'),base);
+  db[orders].d[2].telephone=fakeTel(3);db[orders].d[1].remarques='Changed on mirror';db[orders].d[1]._u+=500;f.php.writeFile('/crm-paraveda-data/crm_data.json',JSON.stringify(db));
+  const p=(await phonePreview(f,phones)).json;assert.equal((await phoneApply(f,phones,p)).json.written,1);assert.equal(f.row(442).remarques,'Changed on mirror');assert.equal(f.row(442).tracking,'EXPORT-B');assert.equal(f.row(441).tracking,'');
+  assert.deepEqual(ledger(),before);assert.equal(f.php.fileExists('/demo/.city-price-cut-20261028.done'),false);
+});
+
+test('phone sync: 4,452 export rows against 2,233 published + 900 tombstones, differing primary/mirror under 64 MiB',async t=>{
+  const f=await fixture(t,()=>{},{restricted:false}),db=f.read('crm_data.json'),base=1796000000000000,n=2233,old=Date.now()-500000;
+  db[orders].d=Array.from({length:n+900},(_,i)=>{const r=newRow(base+i,'Meryam',{telephone:fakeTel(i),_u:old,nom:'Synthetic '+i,livraison:'Retour',dateExp:'2025-01-01',statut:'Confirmé',remarques:'note de test '.repeat(5),waitingExitedAgent:'Meryam',waitingExitedClient:'Synthetic '+i,waitingExitedProduct:'Article',waitingExitedStatus:'Confirmé',waitingExitedQty:1,waitingExitedAt:old,waitingExitedDate:'2025-01-01',waitingExitedBy:'fixture',commission:20,upsell:0,carosellFlag:'',carousell:'',link:'',motif:'',dateLiv:'',fees:''});r._f=Object.fromEntries(Object.keys(r).filter(k=>!k.startsWith('_')).map(k=>[k,old]));if(i>=n)r._del=1;return r;});
+  db[orders].t=old;f.put('crm_data.json',db);f.php.mkdir('/crm-paraveda-data');f.php.writeFile('/crm-paraveda-data/crm_data.json',' '+JSON.stringify(db));await setPhpIniEntries(f.php,{memory_limit:'64M'});
+  const phones=Array.from({length:4452},(_,i)=>['+212'+fakeTel(i).slice(1),'CODE-'+i,'']).reverse();
+  const result=await phonePreview(f,phones);assert.equal(result.httpStatusCode,200);const p=result.json;assert.deepEqual(p.counts,{ready:n});assert.equal(p.file.outside,4452-n-900);
+  const save=await phoneApply(f,phones,p);assert.equal(save.httpStatusCode,200);assert.equal(save.json.written,n);
+  const stored=f.read('crm_data.json');assert.deepEqual(stored,JSON.parse(f.php.readFileAsText('/crm-paraveda-data/crm_data.json')));assert.ok(stored[orders].d.every((o,i)=>o.tracking===(i<n?'CODE-'+i:'')));
+  assert.equal((await phonePreview(f,phones)).json.counts.existing,n);assert.deepEqual(f.attempts(),[]);
+});

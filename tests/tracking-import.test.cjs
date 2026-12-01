@@ -111,3 +111,26 @@ test('no partial download after unsafe formulas/headers/layouts; no guesses from
     assert.equal(await tool.p.locator('#download').getAttribute('href'),null);
   }
 });
+
+test('phone reader: Excel, BIFF, XML, HTML, UTF-16 and CSV without any merchant reference; unsafe layouts never yield a partial file',()=>{
+  const vm=require('node:vm'),context={self:{},Uint8Array,TextEncoder,TextDecoder};let reply;
+  context.self.postMessage=r=>{reply=JSON.parse(JSON.stringify(r))};
+  const worker=execFileSync('python3',['-c','from build_tracking_converter import phone_worker; print(phone_worker())'],{cwd:path.join(root,'tools'),encoding:'utf8',maxBuffer:2e6});vm.runInNewContext(worker,context);
+  const run=b=>{reply=null;context.self.onmessage({data:Uint8Array.from(b).buffer});return reply};
+  const rows=[['Téléphone','Client','Traking','Store'],['+212 6 00 00 00 01','Private name','0000071','Shop'],['0700000002','X','T-002','Shop']];
+  const expect=[['+212 6 00 00 00 01','0000071','Shop'],['0700000002','T-002','Shop']];
+  for(const type of ['xlsx','biff8','xlml','html']){const r=run(buffer(rows,type));assert.equal(r.ok,true,type);assert.deepEqual(r.phones,expect,type);}
+  for(const [enc,sep] of [['utf8',';'],['utf16le','\t'],['utf8',',']]){
+    const source='\uFEFF'+rows.map(r=>r.join(sep)).join('\r\n');assert.deepEqual(run(Buffer.from(source,enc)).phones,expect);
+  }
+  const pair=[['Traking','Tél'],['000002',600000002],['PARTIAL','06XX'],[null,'0600000003']];
+  assert.deepEqual(run(buffer(pair,'xlsx',s=>s.B2.z='0000000000')).phones,[['600000002','000002',''],['06/','PARTIAL',''],['0600000003','','']]);
+  for(const [bytes,why] of [
+    [Buffer.from('Num;Tracking\n123;T-01'),'no-phone'],[Buffer.from('Téléphone;BL\n0600000001;B001'),'no-tracking'],
+    [Buffer.from('id;idCmd;telephone;tracking\n5;1;0600000001;KEEP'),'not-carrier'],[Buffer.from('Tél;Téléphone;Traking\n1;2;CODE'),'headers'],
+    [buffer([...rows,['Ref 1','Tél','Order','Traking']]),'headers'],[buffer(rows,'xlsx',s=>s.A2={v:6,t:'n',f:'1+5'}),'formula'],
+    [buffer(rows,'xlsx',s=>s['!merges']=[X.utils.decode_range('A2:A3')]),'merged'],[buffer(rows,'xlsx',(s,wb)=>X.utils.book_append_sheet(wb,X.utils.aoa_to_sheet(rows),'More')),'sheets'],
+    [buffer(pair,'xlsx',s=>s.B2.z='0000000000000000'),'phone-format'],[buffer(pair,'xlsx',s=>s.A2={t:'n',v:2,z:'000000'}),'numeric-code'],
+    [Buffer.from('Tél;Tracking\n0600000001;1.26E+16'),'numeric-code'],[Buffer.from('Tél;Tracking\n0600000001;T-01\n0600000002;T-02;EXTRA'),'rows']
+  ])assert.deepEqual(run(bytes),{ok:false,why});
+});

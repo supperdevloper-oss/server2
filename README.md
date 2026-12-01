@@ -1,6 +1,16 @@
 # Paraveda CRM — ربط الوكيلات بمتاجر Digylog
 
-### عندك ملف Excel من «Extraire» ديال Digylog؟ بلا نسخ ولصق
+### v3.5 — عمّر عمود Tracking بالتليفون، حتى للطلبيات القديمة
+
+**[تحميل تحديث Tracking بالتليفون](downloads/Paraveda-CRM-Tracking-Telephone-v3.5.zip?raw=true)** · فوق التركيب ديال v3.4.1. هاد الطريقة ما كتحتاج لا `Num` لا Jeton جديد.
+
+1. **فالاستضافة (File Manager)، مرة وحدة:** خذ نسخة احتياطية خاصة خارج مجلد الويب. فكّ ZIP بنفس كود المالك فالحاسوب ورفع الملفات الثلاثة `api.php` و`digylog-phone-reader.js` و`digylog-admin.html` فنفس مجلد الـCRM. ما تبدّل لا `index.html` لا ملفات الداتا.
+2. **فـDigylog:** استعمل ملف **Extraire الأصلي** ديال نفس الحساب، لجميع الفترات والحالات والمتاجر المعنية، فيه `Tél` / `Téléphone` و`Traking` / `Tracking` فنفس السطر. ما تحوّلوش لـ`Tracking-CRM.csv`: هداك الملف بلا تليفونات.
+3. **فـCRM بحساب الأدمين:** **Digylog → عمّر Tracking بالتليفون** (أو `digylog-admin.html?phone=1` فنفس مجلد الـCRM). دخل كود المالك واختار الملف. الفحص كيبدا بلا حفظ. إلا بانت **جاهزة**، ضغط **«حفظ … فعمود Tracking»**. رجع لـ**ADMIN → COMONDES → Tracking** من بعد المزامنة.
+
+اللي عندو Tracking كيبقى كيف ما هو. تليفون عندو عدة طلبيات أو عدة شحنات، كود مستعمل فطلبية أخرى، أو دليل متعارض: **للمراجعة**، بلا تخمين ولا إعادة إرسال. اللي ما كاينش فالملف كيبقى خاوي. ما تدخلش ملف الزبناء ولا الكود فمعاينة تجريبية ولا فالشات.
+
+### الأداة السابقة ديال المطابقة بالمرجع (ماشي بالتليفون)
 
 **[تحميل أداة تحضير الملف](downloads/Digylog-Excel-vers-CRM.zip?raw=true)** — ماشي تحديث للموقع. فكّ ZIP وحلّ `Ouvrir-Tracking.html` فالمتصفح ديالك. اختار ملف Digylog الأصلي من **Téléchargements**، ومن بعد ضغط **«نزّل Tracking-CRM.csv»**. الملف الأصلي كيبقى فالجهاز، بلا أسماء ولا تليفونات فالـCSV وبلا كود المالك فهاد الأداة.
 
@@ -155,7 +165,9 @@ The original repository contains a hosting ZIP, not a frontend source tree. `too
 
 `tools/build_digylog_view.py` builds on that exact Tracking release plus the **outer** PHP API. For a site with custom settings use `--index /private/path/to/tracking-index.html --api /private/path/to/api.php` (the CRM sync keys must match). The upstream transport uses the official Seller API base already in `api.php`: `GET /order/{tracking}/infos` and `GET /historics?trackings={tracking}`. It needs the seller API key on the host, not a browser dashboard session or a client-supplied bearer. The action requires the normal CRM header and a unique saved, non-deleted, non-draft order/tracking match. It returns only status, dates and hubs, not the raw carrier response, customer contact details or product refs. No heartbeat, batch job, webhook or write action is enabled. Only an on-host request can establish that the live key is valid. The preview replaces **only** the carrier transport with local fixture responses in the isolated PHP filesystem.
 
-`tools/build_digylog_routing.py` layers the opt-in confirmation sender on the click-status release. It takes an optional **matched click-status** `--index` and `--api` pair. The private output contains exactly three code files. The random owner code lives in an ignored `.zip.owner` file or an external `--owner-code-file`; only its verifier and a domain-separated HMAC-derived deployment encryption key go into PHP, never the admin HTML. Retain the same strong owner code for rebuilds of an active installation (a different key cannot decrypt existing state). Encrypt the distributed ZIP with that code. Do not publish the unencrypted build, owner file, raw deployment settings or backups.
+`tools/build_digylog_routing.py` layers the opt-in confirmation sender on the click-status release. It takes an optional **matched click-status** `--index` and `--api` pair. The full private build contains exactly four code assets (including the local phone-file reader); the narrow v3.5 download omits the unchanged grid. The random owner code lives in an ignored `.zip.owner` file or an external `--owner-code-file`; only its verifier and a domain-separated HMAC-derived deployment encryption key go into PHP, never the admin HTML. Retain the same strong owner code for rebuilds of an active installation (a different key cannot decrypt existing state). Encrypt the distributed ZIP with that code. Do not publish the unencrypted build, owner file, raw deployment settings or backups.
+
+**v3.5 phone reconciliation.** `?phone=1` uses a same-origin worker (pinned SheetJS CE plus the bounded local CSV/workbook reader) to project only phone, literal Tracking and optional store. No seller session, API token or online spreadsheet service. It never consults `Order`, `Num`, names, dates or row order for the join. PHP compares whole normalized Moroccan numbers (`0…`, bare national subscriber, `+212…`, `00212…`, `212…`; explicit international formats elsewhere). Claims on either side include existing codes, non-target/deleted rows, ambiguous phone cells and malformed half-pairs. Repeated identical observations are harmless; distinct shipments or orders sharing a phone cannot be auto-selected, even if a shop matches. Only after the phone join does the planner use the internal CRM row identity to check legacy columns/receipts and target the write. Nonmatching receipts can reserve codes but never create extra writes. There is no fallback to the reference-based import. The owner sees masked phone suffixes, counts and reasons (up to three example codes for an ambiguous phone). `phone-apply` requires a separate signed 15-minute preview, re-read and re-plan under worker → CRM locks. Only blank Tracking fields and their sync clocks are changed, using normal CRM snapshot/mirror/journal storage; no source table is saved or included in audit messages. Shared preview uploads are disabled and its server only accepts a fixed fictitious example. This is an import of the owner's complete same-account export, not a claim of a documented history-by-phone API.
 
 **v3.4.1 express reconciliation.** The installed grid's `yd(La, "commandes-filtrees")` writes object keys, including lowercase `id` and display `idCmd`, not a carrier `Num` header. Detect the native schema (not the filename); accept only an already recorded code paired with the internal text ID and a hash of the same live order's identity fields. Over-precision native IDs, conflicts, newer explicit clears, nonmatches, deleted/draft rows and ambiguous headers cannot be filled. Treat native empty cells as absence, not as a claim against a confirmed receipt. For seller CSV/TSV retain exact merchant references; no fallback to an arbitrary `ID`, phone or position. Only the owner’s no-file **save** button runs preview and signed apply consecutively; selecting a file can preview only, and a separate save consumes that plan. No new transport, secrets, data dump, directory search or change to the orders grid.
 
@@ -176,12 +188,13 @@ The **v3.1 Suivie download** contains only `api.php` for the unmodified v3 insta
 - **Fully unattended / no visits:** PHP does not run indefinitely on an idle web host. To guarantee processing large or interrupted queues while **all** browsers are closed and there are **no** incoming CRM requests, schedule `php /absolute/path/to/api.php --digylog-work /absolute/document/root` once per minute in the hosting control panel, if needed. The final argument is the real web document root (important for finding a v1 ledger if CRM is in a subdirectory). Use the site's PHP user/config; no token in the URL or command. Only CLI can enter this bounded loop, and only **after** owner activation. No legacy cron/sender/webhook is enabled. Pausing does not undo parcels already created.
 
 ```sh
-python3 tools/build_digylog_routing.py     # private three-file overlay + private owner code; never publish either plaintext
+npm ci --prefix tests                     # locked workbook reader is also a build dependency
+python3 tools/build_digylog_routing.py     # private full overlay + private owner code; never publish either plaintext
+# v3.5 narrow upgrade: tools/package_phone_tracking.py (requires pyzipper, same private owner file and matched v3.4.1 archive)
 python3 tools/build_digylog_view.py        # private index.html + api.php; never publish it unencrypted
 python3 tools/build_tracking_update.py     # private local Tracking overlay; never publish it
 python3 tools/build_mobile_update.py       # private local mobile-only overlay; never publish it
 python3 tools/build_public_download.py    # reproducible public offline installer
-npm ci --prefix tests
 # Install a test browser if needed, or set CHROMIUM_PATH to an existing Chromium executable.
 ./tests/node_modules/.bin/playwright-core install chromium
 npm test --prefix tests

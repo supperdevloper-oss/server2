@@ -12,6 +12,7 @@ from build_mobile_update import ROOT, fix_index, replace_exact as patch, replace
 from build_tracking_update import add_tracking
 from build_digylog_view import view_api, view_index
 from build_device_update import device_index
+from build_tracking_converter import phone_worker
 
 SRC = ROOT / 'digylog-routing'
 
@@ -74,7 +75,7 @@ def route_api(api, owner_code):
     # browser's credentials, the owner verifier, or any secret from the old dump.
     seal_key = hmac.digest(owner_code.encode(), b'paraveda/route-storage/v2', 'sha256').hex()
     storage = patch((SRC / 'storage.php').read_text(), '__PV_SEAL_KEY__', seal_key)
-    fragments = '\n'.join(f.removeprefix('<?php\n') for f in [storage, (SRC / 'eligibility.php').read_text(), settings, (SRC / 'confirmations.php').read_text(), (SRC / 'recovery.php').read_text(), (SRC / 'tracking-backfill.php').read_text()])
+    fragments = '\n'.join(f.removeprefix('<?php\n') for f in [storage, (SRC / 'eligibility.php').read_text(), settings, (SRC / 'confirmations.php').read_text(), (SRC / 'recovery.php').read_text(), (SRC / 'tracking-backfill.php').read_text(), (SRC / 'tracking-phone.php').read_text()])
     api = replace_section(api, 'function pv_view_token() {', 'function pv_view_get($path, $token)',
                           fragments + '\nfunction pv_view_token() { return pv_route_token(pv_route_cfg()); }\n\n')
     api = patch(api, '// Only the authenticated read-only status viewer is enabled for Digylog.', '''// New owner settings and committed confirmation jobs only. Legacy bulk/cron/hook paths stay off.
@@ -152,6 +153,8 @@ def route_admin(sync):
     html = patch((SRC / 'admin.html').read_text(), '/* @pv-device-db */', (ROOT / 'mobile-fix/device-db.js').read_text())
     html = patch(html, '<!-- @tracking-backfill -->', (SRC / 'tracking-backfill.html').read_text())
     html = patch(html, '/* @tracking-backfill */', (SRC / 'tracking-source.js').read_text() + '\n' + (SRC / 'tracking-backfill.js').read_text())
+    html = patch(html, '<!-- @tracking-phone -->', (SRC / 'tracking-phone.html').read_text())
+    html = patch(html, '/* @tracking-phone */', (SRC / 'tracking-phone.js').read_text())
     return patch(html, '__PV_SYNC__', sync)
 
 
@@ -168,7 +171,8 @@ def build(archive, output, code, index=None, api=None):
     back = re.search(r"\$SECRET\s*=\s*'([^'\n]+)'", php)
     if not front or not back or front[1] != back[1]:
         raise ValueError('Frontend/API deployment settings do not match')
-    write_overlay(output, {'api.php':route_api(php,code), 'digylog-admin.html':route_admin(front[1]), 'index.html':route_index(html)})
+    write_overlay(output, {'api.php':route_api(php,code), 'digylog-admin.html':route_admin(front[1]), 'index.html':route_index(html),
+                           'digylog-phone-reader.js':phone_worker()})
 
 
 if __name__ == '__main__':
@@ -185,4 +189,4 @@ if __name__ == '__main__':
         with os.fdopen(os.open(key, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600),'w') as f:
             f.write('-'.join(''.join(secrets.choice('23456789ABCDEFGHJKLMNPQRSTUVWXYZ') for _ in range(6)) for _ in range(4)) + '\n')
     build(opts.archive, opts.output, key.read_text().strip(), opts.index, opts.api)
-    print(f'{opts.output.name}: api.php + digylog-admin.html + index.html only; settings OFF until verified on host')
+    print(f'{opts.output.name}: api.php + digylog-admin.html + index.html + phone reader only; no data or settings included')

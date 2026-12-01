@@ -237,3 +237,38 @@ test('express Tracking: one explicit no-file click restores every verified local
   const rows=read('crm_data.json')[orderKey].d;assert.deepEqual(rows.map(o=>o.tracking),['DEMO-NEW-'+a,'DEMO-NEW-'+(a+1),'']);assert.ok(rows.every(o=>o.livraison==='Retour'));assert.deepEqual(read('.demo-attempts.json'),ledger);
   await p.reload();await p.locator('#fillQuick').waitFor();assert.equal(await p.locator('#fillOwner').inputValue(),'');assert.deepEqual(ops(),['tracking-preview','tracking-preview','tracking-apply']);assert.deepEqual(errors,[]);assert.deepEqual(outside,[]);
 });
+
+test('phone import: one original workbook, only an explicit save fills the real Tracking cells; ambiguous orders untouched and no seller reference in the request',async t=>{
+  const X=require('@e965/xlsx'),{createDemo}=await import('../preview/runtime.mjs');const {php,files}=await createDemo();
+  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined});t.after(async()=>{await browser.close();php.exit()});
+  const build=expr=>execFileSync('python3',['-c',expr],{cwd:path.join(__dirname,'../tools'),maxBuffer:2e6});
+  files.set('/app/digylog-admin.html',build("from build_digylog_routing import route_admin; print(route_admin('paraveda-preview-only'))"));
+  files.set('/app/digylog-phone-reader.js',build('from build_tracking_converter import phone_worker; print(phone_worker())'));
+  const dbpath='/demo/crm_data.json',read=()=>JSON.parse(php.readFileAsText(dbpath)),put=db=>php.writeFile(dbpath,JSON.stringify(db));
+  const db=read(),base=db[orderKey].d[0],phones=['0600000001','0600000002','00212600000002','0600000003','0600000004','0600000009','0700000008'];
+  db[orderKey].d=phones.map((phone,i)=>({...base,id:5001+i,idCmd:'1',nom:'Demo row '+i,telephone:phone,agent:'Meryam',boutique:'Shop',tracking:i===4?'KEPT-04':'',statut:i?'Appel-1':'Confirmé',livraison:'Retour',...(i===6?{dateCreation:'2024-01-01'}:{})}));put(db);
+  const posts=[],errors=[],outside=[],p=await openCrm(browser,php,files,posts,errors,outside,'admin',true);
+  await p.getByRole('link',{name:'Digylog',exact:true}).waitFor();await p.goto(origin+'/app/digylog-admin.html?phone=1');await p.locator('#phoneTitle').waitFor();
+  const ops=()=>posts.filter(v=>v.op?.startsWith('phone-'));const pick=(name,buffer)=>p.locator('#phoneFile').setInputFiles({name,mimeType:'application/octet-stream',buffer});
+  assert.ok(await p.locator('#enable').isHidden());assert.ok(await p.locator('#fillQuick').isHidden());assert.doesNotMatch(await p.locator('body').innerText(),/\bNum\b/);
+  await p.locator('#phoneOwner').fill('preview-owner-code-only');await pick('Tracking-CRM.csv',Buffer.from('Num;Tracking\r\n5001;S-01'));
+  await p.locator('#phoneMsg').getByText(/ما لقيناش عمود التليفون/).waitFor();assert.deepEqual(ops(),[]);assert.ok(await p.locator('#phoneApply').isHidden());
+  const schema=['Traking','Type','BL','Order','Store','Client','Tél','Adresse','Ref 1'];
+  const row=(code,phone,n='Old-XYZ')=>[code,'Livraison','BL-IGNORE',n,'Shop','Not transmitted',phone,'City; private address','REF-IGNORE'];
+  const rows=[schema,row('00007-a','+212 600 000 001','5007'),row('DUP-02','0600000002'),row('MULTI-A','0600000003'),row('MULTI-B',600000003),row('KEPT-04','0600000004'),row('HIST-08',700000008,'5001')];
+  while(rows.length<=4452)rows.push(row('OTHER-'+rows.length,'07'+String(20000+rows.length).padStart(8,'0')));
+  const wb=X.utils.book_new();X.utils.book_append_sheet(wb,X.utils.aoa_to_sheet(rows),'Digylog');
+  const before=read();await pick('Extraire.xlsx',X.write(wb,{type:'buffer',bookType:'xlsx',compression:true}));
+  await p.locator('#phoneCounts').getByText(/جاهزة: 2/).waitFor();assert.match(await p.locator('#phoneStats').textContent(),/4452/);assert.deepEqual(ops().map(x=>x.op),['phone-preview']);
+  const src=ops()[0];assert.deepEqual(src.phones[0],['+212 600 000 001','00007-a','Shop']);assert.equal(src.phones.length,4452);assert.ok(!('pairs' in src));assert.doesNotMatch(JSON.stringify(src),/Not transmitted|private address|REF-IGNORE|Old-XYZ|BL-IGNORE/);
+  assert.deepEqual(read(),before);assert.equal(php.fileExists('/demo/.demo-attempts.json'),false);assert.equal(await p.evaluate(()=>document.body.scrollWidth>innerWidth+1),false);
+  await p.locator('#phoneResult summary').click();await p.locator('#phoneFilter').selectOption('review');assert.match(await p.locator('#phoneRows').innerText(),/MULTI-A · MULTI-B/);assert.doesNotMatch(await p.locator('#phoneRows').innerText(),/0600000003/);
+  // Simulate a concurrent edit to a proposed target. A stale preview can never partially save the other order.
+  before[orderKey].d[0].remarques='Intervening note';before[orderKey].d[0]._u+=101;put(before);
+  await p.locator('#phoneApply').click();await p.locator('#phoneMsg').getByText(/تبدلات الداتا/).waitFor();assert.ok(await p.locator('#phoneResult').isHidden());assert.deepEqual(read(),before);
+  await p.locator('#phoneScan').click();await p.locator('#phoneApply').waitFor();await p.locator('#phoneApply').click();await p.locator('#phoneMsg').getByText(/تحفّظ 2 فعمود Tracking/).waitFor();
+  assert.deepEqual(ops().map(x=>x.op),['phone-preview','phone-apply','phone-preview','phone-apply']);assert.ok(await p.locator('#phoneApply').isHidden());assert.equal(await p.locator('#phoneOwner').inputValue(),'');
+  assert.deepEqual(read()[orderKey].d.map(o=>o.tracking),['00007-a','','','','KEPT-04','','HIST-08']);assert.equal(php.fileExists('/demo/.demo-attempts.json'),false);
+  await p.getByRole('link',{name:'الرجوع للـCRM'}).click();await p.locator('td[data-field="tracking"]').getByRole('button',{name:'00007-a',exact:true}).waitFor();
+  assert.deepEqual(errors,[]);assert.deepEqual(outside,[]);
+});

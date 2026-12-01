@@ -38,7 +38,7 @@ before(async () => {
   const routing=path.join(temp,'routing.zip'), matchedApi=path.join(temp,'api.php');
   writeFileSync(installed,unzip(viewer,'index.html'));writeFileSync(matchedApi,unzip(viewer,'api.php'));
   execFileSync('python3',[path.join(root,'tools/build_digylog_routing.py'),'--index',installed,'--api',matchedApi,'--output',routing]);
-  assert.equal(execFileSync('unzip',['-Z1',routing],{encoding:'utf8'}),'api.php\ndigylog-admin.html\nindex.html\n');
+  assert.equal(execFileSync('unzip',['-Z1',routing],{encoding:'utf8'}),'api.php\ndigylog-admin.html\nindex.html\ndigylog-phone-reader.js\n');
   html = unzip(routing, 'index.html');
   badge = unzip(overlay, 'pv-cache-guard.js');
   push = unzip(path.join(root, 'public_html1.zip'), 'public_html/push.js');

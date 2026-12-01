@@ -20,6 +20,7 @@ export function makeFixtures(accounts,showcase=false) {
   if(showcase){
     // Four fictitious, already-published table rows: enable once, don't edit any row.
     desks[1]='somiya';
+    rows[34].telephone='0600000035';rows[35].telephone='0600000036'; // synthetic phone import example only
     for(const o of rows)if(o.statut==='Confirmé'&&!o.tracking&&!o.livraison)o.originLead='';
     ['Meryam','Hafida','somiya','Nadia'].forEach((agent,i)=>Object.assign(rows[28+i],{
       idCmd:'1',agent,statut:'Confirmé',tracking:'',livraison:'',originLead:'Leader',telephone:'0600000000',prix:i===1?250:190,qte:i===1?2:1

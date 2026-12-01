@@ -30,7 +30,7 @@ function pv_fill_claim(&$map,$key,$value) {
   if (!array_key_exists($key,$map)) $map[$key]=$value;
   elseif ($map[$key]!==$value) $map[$key]=false;
 }
-function pv_fill_plan($rows,$pairs,$s,$cfg,$admin,$until) {
+function pv_fill_plan($rows,$pairs,$s,$cfg,$admin,$until,$only=null) {
   $index=[]; $owners=[]; $claims=[]; $sources=[]; $display=[]; $blocked=[]; $stores=[]; $legacyCodes=[];
   $report=[]; $counts=[]; $writes=[]; $csv=[];
   $add=function($id,$code,$src)use(&$owners,&$claims,&$sources,&$display){
@@ -61,7 +61,7 @@ function pv_fill_plan($rows,$pairs,$s,$cfg,$admin,$until) {
     }
     $code=pv_fill_code(is_scalar($old)?(string)$old:'');
     if ($code!=='') pv_fill_claim($owners,strtoupper($code),$id!==''?$id:false);
-    if ($id==='') { if (empty($o['_del']) && empty($o['_d'])) $line('','','invalid-crm-num',0); continue; }
+    if ($id==='') { if ($only===null && empty($o['_del']) && empty($o['_d'])) $line('','','invalid-crm-num',0); continue; }
     if (array_key_exists($id,$index)) { $index[$id]=false; continue; }
     $index[$id]=$i;
     $path=pv_route_receipt_path($s,$id);
@@ -80,6 +80,7 @@ function pv_fill_plan($rows,$pairs,$s,$cfg,$admin,$until) {
   foreach ($pairs as $i=>$pair) {
     $id=pv_route_id(['id'=>$pair[0]]); $code=pv_fill_code($pair[1]);
     $native=count($pair)===5; $add($id,$code,$native?4:2);
+    if ($only!==null && $code!=='' && $id!=='') $display[$id]=$code; // phone mode writes the literal from the export, not a receipt spelling
     if ($native && $id!=='') pv_fill_claim($csv,$id,[$pair[3],(int)$pair[4]]);
     if ($id==='' || $code==='') {
       // Return only valid identifiers, never arbitrary CSV text. Row count excludes the header.
@@ -90,6 +91,8 @@ function pv_fill_plan($rows,$pairs,$s,$cfg,$admin,$until) {
   $hash=hash_init('sha256',HASH_HMAC,hex2bin(PV_ROUTE_SEAL_KEY));
   hash_update($hash,json_encode(['pv-tracking-fill/v1',__DIR__,$admin,$until,$cfg['revision'] ?? '',$pairs]));
   foreach ($index as $n=>$i) {
+    // Ownership above is ALWAYS global; writes can be restricted to the phone cohort.
+    if ($only!==null && !isset($only[$n])) continue;
     $id=(string)$n; $src=$sources[$id] ?? 0; $key=$claims[$id] ?? false; $code=$display[$id] ?? '';
     if ($i===false) { $line($id,'','duplicate-num',$src); continue; }
     $o=$rows[$i]; $v=$o['tracking'] ?? null; $blank=pv_route_blank($v);
@@ -130,8 +133,15 @@ function pv_fill_run($b,$s,$apply) {
   $db[$k]['d']=crm_unwrap($db[$k]['d']); $rows=&$db[$k]['d'];
   $until=$apply?($b['until'] ?? 0):time()+900;
   if (!is_int($until) || $until<time() || $until>time()+900) return [409,['ok'=>false,'err'=>'stale-fill']];
-  list($report,$counts,$writes,$proof)=pv_fill_plan($rows,$b['pairs'],$s,$cfg,$admin,$until);
-  if (!$apply) return [200,['ok'=>true,'fillVersion'=>2,'items'=>$report,'counts'=>(object)$counts,'proof'=>$proof,'until'=>$until]];
+  $phone=in_array($b['op'],['phone-preview','phone-apply'],true);
+  if ($phone) {
+    list($report,$counts,$writes,$proof,$file)=pv_phone_plan($rows,$b['phones'],$s,$cfg,$admin,$until);
+    $mode=['phoneVersion'=>1,'file'=>$file];
+  } else {
+    list($report,$counts,$writes,$proof)=pv_fill_plan($rows,$b['pairs'],$s,$cfg,$admin,$until);
+    $mode=['fillVersion'=>2];
+  }
+  if (!$apply) return [200,$mode+['ok'=>true,'items'=>$report,'counts'=>(object)$counts,'proof'=>$proof,'until'=>$until]];
   if (!is_string($b['proof'] ?? null) || !hash_equals($proof,$b['proof'])) return [409,['ok'=>false,'err'=>'stale-fill']];
   unset($report); $now=crm_now_ms();
   foreach ($writes as $i=>$code) {
@@ -142,17 +152,21 @@ function pv_fill_run($b,$s,$apply) {
     crm_backup();
     $t=max($now,(int)$db[$k]['t']+1); $db[$k]['t']=$t;
     if (!crm_write_all($db)) return [503,['ok'=>false,'err'=>'fill-save']];
-    crm_journal_append($k,$t,$rows); crm_audit('tracking-backfill | count='.count($writes));
+    crm_journal_append($k,$t,$rows); crm_audit(($phone?'tracking-phone':'tracking-backfill').' | count='.count($writes));
   }
   return [200,['ok'=>true,'written'=>count($writes)]];
 }
 function pv_fill_request($b) {
   $code=pv_route_text($b['ownerCode'] ?? null,256);
   if ($code==='' || !hash_equals(PV_ROUTE_OWNER_SHA256,hash('sha256',$code))) return [403,['ok'=>false,'err'=>'owner-code']];
-  $apply=$b['op']==='tracking-apply';
+  $phone=in_array($b['op'],['phone-preview','phone-apply'],true);
+  $apply=in_array($b['op'],['tracking-apply','phone-apply'],true);
   if ($apply && ($b['confirmed'] ?? false)!==true) return [422,['ok'=>false,'err'=>'fill-confirm']];
-  if ((!is_string($b['adminId'] ?? null) && !is_int($b['adminId'] ?? null)) || !is_array($b['pairs'] ?? null) || count($b['pairs'])>10000) return [422,['ok'=>false,'err'=>'fill-input']];
-  $i=0; foreach ($b['pairs'] as $n=>$p) {
+  $input=$b[$phone?'phones':'pairs'] ?? null;
+  if ((!is_string($b['adminId'] ?? null) && !is_int($b['adminId'] ?? null)) ||
+      array_key_exists($phone?'pairs':'phones',$b) || !is_array($input) || count($input)>10000) return [422,['ok'=>false,'err'=>'fill-input']];
+  if ($phone && !pv_phone_input($input)) return [422,['ok'=>false,'err'=>'phone-input']];
+  $i=0; if (!$phone) foreach ($input as $n=>$p) {
     if ($n!==$i++ || !is_array($p) || !in_array(array_keys($p),[[0,1],[0,1,2],[0,1,2,3,4]],true) ||
         !is_string($p[0]) || strlen($p[0])>100 || !is_string($p[1]) || strlen($p[1])>100 ||
         (array_key_exists(2,$p) && (!is_string($p[2]) || $p[2]!==pv_route_text($p[2]))) ||
@@ -166,14 +180,13 @@ function pv_fill_request($b) {
     try { return pv_fill_run($b,$s,true); } finally { pv_route_unlock($fh); }
   } finally { pv_route_unlock($worker); }
 }
-/* Separate entry point, before the donor's auto-migrations. Only these two
- * operations exist here, not generic key writes, routing work or recover. */
+/* Before auto-migrations: explicit preview/apply only, never route work. */
 function pv_fill_dispatch() {
   pv_route_guard();
   if (($_SERVER['REQUEST_METHOD'] ?? '')!=='POST' || $_GET['tracking-fill']!=='1') crm_out(['ok'=>false,'err'=>'fill-input'],405);
   $max=4194304; $raw=file_get_contents('php://input',false,null,0,$max+1);
   if ($raw===false || strlen($raw)>$max) crm_out(['ok'=>false,'err'=>'fill-input'],413);
   $b=json_decode($raw,true); unset($raw);
-  if (($b['action'] ?? null)!=='digylog_route_settings' || !in_array($b['op'] ?? null,['tracking-preview','tracking-apply'],true)) crm_out(['ok'=>false,'err'=>'fill-input'],422);
+  if (($b['action'] ?? null)!=='digylog_route_settings' || !in_array($b['op'] ?? null,['tracking-preview','tracking-apply','phone-preview','phone-apply'],true)) crm_out(['ok'=>false,'err'=>'fill-input'],422);
   list($status,$result)=pv_fill_request($b); crm_out($result,$status);
 }

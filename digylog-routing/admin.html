@@ -186,14 +186,17 @@
       .check input { width: auto; margin-top: .55em; }
       #reviewBox { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 8px; }
       #fillText { width:100%; padding:8px; font:14px/1.4 monospace; }
-      #trackingFill details { border-top:1px solid var(--line); margin-top:16px; padding-top:12px; }
-      #trackingFill summary { color:var(--forest); font-weight:650; cursor:pointer; padding:5px 0; }
+      :is(#trackingFill, #phoneFill) details { border-top:1px solid var(--line); margin-top:16px; padding-top:12px; }
+      :is(#trackingFill, #phoneFill) summary { color:var(--forest); font-weight:650; cursor:pointer; padding:5px 0; }
       #fillCounts { margin:10px 0; font-variant-numeric:tabular-nums; }
-      #fillAccept small { display:block; margin-bottom:6px; }
+      :is(#fillAccept, #phoneAccept) small { display:block; margin-bottom:6px; }
       #fillMissing { margin-top:10px; }
       .fill-scroll { overflow:auto; margin-top:12px; }
       .fill-scroll table { width:100%; border-collapse:collapse; font-size:.9rem; }
       .fill-scroll :is(td, th) { text-align:start; border-bottom:1px solid var(--line); padding:6px; }
+      #phoneLink { display:block; width:fit-content; padding:8px 14px; margin:10px 0; background:var(--forest); color:white; border-radius:9px; text-decoration:none; font-weight:700; }
+      #phoneCounts { padding:12px; background:#e6f4ec; border-radius:8px; font-weight:650; }
+      #phoneResult { margin-top:16px; } #phoneRows td { overflow-wrap:anywhere; }
       #fillLink { color:var(--forest); font-weight:650; }
       [hidden] {
         display: none !important;
@@ -216,7 +219,7 @@
   </head>
   <body>
     <header>
-      <b dir="ltr">Paraveda / Digylog v3.4.1</b>
+      <b dir="ltr">Paraveda / Digylog v3.5</b>
       <a href="index.html">الرجوع للـCRM</a>
     </header>
     <main>
@@ -226,7 +229,9 @@
         <bdi>Digylog → Commandes non envoyées</bdi>
         . ما كيتصايب حتى بون إرسال.
       </p>
+      <a id="phoneLink" href="?phone=1">عمّر Tracking بالتليفون</a>
       <a id="fillLink" href="?tracking=1">استرجاع Tracking للطلبيات القديمة (بلا إرسال)</a>
+      <!-- @tracking-phone -->
       <!-- @tracking-backfill -->
       <p id="load" class="msg" role="status">كنقرا الإعدادات ديال هاد الهوست…</p>
       <div id="app" hidden>
@@ -320,6 +325,7 @@
           busy = false, pumpTimer = 0, inspected = null;
         const errors = {
           'fill-input': 'راجع العمودين؛ الحد 10 000 سطر من اللائحة فالفحص الواحد.',
+          'phone-input': 'الملف ما تقراش كلائحة تليفونات وTracking صالحة. اختار ملف Digylog الأصلي.',
           'fill-confirm': 'راجع المطابقات وأكّد حفظ الخانات الخاوية فقط.',
           'stale-fill': 'تبدلات الداتا أو فات وقت المعاينة. ما طبقناش هاد المعاينة.',
           'snapshot-missing': 'نسخة الطلبيات ما تقراتش كاملة.',
@@ -362,7 +368,7 @@
           return errors[j.err] || 'تعذّر الاتصال أو هاد نسخة API ماشي مطابقة. ما تأكد حتى تغيير.';
         }
         async function call(op, extra = {}) {
-          const url = ['tracking-preview','tracking-apply'].includes(op) ? 'api.php?tracking-fill=1' : 'api.php';
+          const url = ['tracking-preview','tracking-apply','phone-preview','phone-apply'].includes(op) ? 'api.php?tracking-fill=1' : 'api.php';
           const r = await fetch(url, {
             method: 'POST',
             cache: 'no-store',
@@ -371,6 +377,7 @@
             body: JSON.stringify(op === 'work' ? {action:'digylog_route_work'} : { action:'digylog_route_settings', op, adminId, ...extra }),
           });
           const j = await r.json();
+          if (op.startsWith('phone-') && (j?.err==='fill-input' || j?.err==='unknown-op' || j?.skipped)) throw new Error('تأكّد أن api.php ديال v3.5 مرفوع حدا الصفحة. الأداة القديمة ما كتقارنش بالتليفون.');
           if (url!=='api.php' && j?.err==='fill-input' && extra.pairs?.some(p=>p.length===5)) throw new Error('تأكد أن api.php وهاد الصفحة بجوج ديال v3.4.1، وأن الملف من نفس الـCRM. ما تقبلش هاد التصدير.');
           if (url!=='api.php' && (j?.err==='unknown-op' || j?.skipped)) throw new Error('هاد الأداة كتحتاج api.php ديال v3.4 فنفس المجلد. ما تعاودش التفعيل.');
           if (!r.ok || j.ok !== true || j.skipped) throw new Error(explain(j));
@@ -483,6 +490,7 @@
           clearTimeout(pumpTimer);
           if (j.enabled && j.counts.queued && !['http-401','http-403','key-changed','private-dir'].includes(j.hold)) pumpTimer = setTimeout(pump, j.hold ? 30000 : 950);
         }
+        /* @tracking-phone */
         /* @tracking-backfill */
         function reviewGate(g) {
           const gates={
@@ -614,6 +622,7 @@
           say($('load'), errors['admin-required'], false);
           return;
         }
+        if (new URLSearchParams(location.search).has('phone')) { pvOpenPhoneFill(); return; }
         if (new URLSearchParams(location.search).has('tracking')) { pvOpenTrackingFill(); return; }
         call('get')
           .then(render)

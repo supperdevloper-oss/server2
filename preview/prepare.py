@@ -88,6 +88,12 @@ def main():
         admin = replace_exact(admin, '/* @fill-demo */', """file.dataset.demo=text.dataset.demo=owner.dataset.demo='1'; owner.value='preview-owner-code-only';
   const demo=document.createElement('button');demo.type='button';demo.textContent='فحص مثال تجريبي';
   $('fillFile').after(demo);demo.onclick=()=>{if(!working){text.value='Num;Tracking\\n1035;DEMO-FILL-1035';invalidate();scan.click();}};""")
+        # Never invite a real customer export or owner code into this shared UI.
+        demo_phones = json.dumps(json.loads((HERE / 'phone-example.json').read_text()))
+        admin = replace_exact(admin, '/* @phone-demo */',
+                              "demoSource=" + demo_phones + ";owner.value='preview-owner-code-only';scan.textContent='فحص المثال التجريبي';")
+        admin = replace_exact(admin, 'id="phoneOwner" type="password"', 'id="phoneOwner" readonly type="password"')
+        admin = replace_exact(admin, 'id="phoneFile" type="file"', 'id="phoneFile" disabled type="file"')
         assets['digylog-admin.html'] = admin.encode()
         assets['pv-cache-guard.js'] = js('pv-cache-guard.js').encode()
         assets['index.html'] = preview_index(read('index.html').decode()).encode()

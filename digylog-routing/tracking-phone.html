@@ -1,0 +1,23 @@
+<section id="phoneFill" hidden aria-labelledby="phoneTitle">
+  <h2 id="phoneTitle">اختار ملف Digylog الأصلي</h2>
+  <p class="sub">فـDigylog، عرض الشحنات ديال جميع المتاجر المعنية بلا فلتر التاريخ ولا الحالة، وضغط <bdi>Extraire</bdi>. اختار هنا الملف كيفما هبط، فيه <bdi>Tél / Téléphone</bdi> و<bdi>Traking / Tracking</bdi> فنفس السطر. بلا تحويل وبلا نسخ ولصق.</p>
+  <div class="entry"><label for="phoneOwner">كود المالك (نفس كود ZIP)</label><input id="phoneOwner" type="password" maxlength="256" autocomplete="off" /></div>
+  <div class="entry"><label for="phoneFile">ملف الطلبيات من نفس حساب Digylog · Excel أو CSV</label><input id="phoneFile" type="file" accept=".xlsx,.xls,.xml,.csv,.tsv,.txt,.html,.htm" /></div>
+  <small>الملف كيتقرا فالجهاز ديالك. غير التليفون وTracking والمتجر إلا كان كيمشيو للـCRM ديالك. ما خاصّك حتى Jeton.</small>
+  <div class="btns"><button id="phoneScan" type="button">فحص بلا حفظ</button></div>
+  <p id="phoneMsg" class="msg" role="status" hidden></p>
+  <div id="phoneResult" hidden>
+    <p id="phoneTotal"></p>
+    <div id="phoneCounts" aria-live="polite"></div>
+    <p id="phoneStats" class="sub"></p>
+    <div id="phoneAccept" hidden>
+      <small>بالحفظ كتأكّد أن الملف من حسابك وكيشمل جميع الشحنات المعنية. غادي يتعمّر غير Tracking الخاوي فالمطابقات الجاهزة.</small>
+      <button id="phoneApply" type="button" class="primary" disabled>حفظ فعمود Tracking</button>
+    </div>
+    <details><summary>شوف النتائج وسبب المراجعة</summary>
+      <label for="phoneFilter">عرض</label><select id="phoneFilter"><option value="review">للمراجعة</option><option value="ready">جاهزة</option><option value="saved">تحفّظات دابا</option><option value="existing">مسجّلة</option><option value="absent">بلا مطابقة</option><option value="all">الكل</option></select>
+      <div class="fill-scroll"><table><thead><tr><th>آخر 4 ديال التليفون</th><th>Tracking</th><th>النتيجة</th></tr></thead><tbody id="phoneRows"></tbody></table></div>
+      <div class="btns"><button id="phonePrev" type="button">السابق</button><span id="phonePage"></span><button id="phoneNext" type="button">التالي</button></div>
+    </details>
+  </div>
+</section>
