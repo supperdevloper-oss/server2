@@ -53,6 +53,12 @@ export function demoCarrier(rows,showcase=false) {
       {type:'Changement Status','new value':'En transit',date:date(1),location:hub},
       {type:'Changement Status','new value':status,date:date(0),location:hub}
     ]}];
+    if(showcase && tracking==='DEMO-1022') { // synthetic example for the one-parcel check
+      const day=date(1);routes[`/order/${tracking}/infos`]=[200,{status:'Livrée *',updatedAt:day+'T01:18:25Z'}];
+      routes[`/historics?trackings=${tracking}`]=[200,{[tracking]:[
+        {type:'Changement Status',date:day+'T10:02:09Z','new value':'Livrée *',location:'Livrée au client'},
+        {type:'Changement Status',date:day+'T09:53:02Z','new value':'Confirmé par livreur *'}]}];
+    }
   }
   return routes;
 }

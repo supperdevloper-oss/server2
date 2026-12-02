@@ -40,7 +40,7 @@ const server=createServer(async (req,res)=>{
         if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))return sendError(res,400,'bad-body');
         if((parsed.op==='phone-preview'||parsed.op==='phone-apply'||Object.hasOwn(parsed,'phones')) &&
            (parsed.ownerCode!=='preview-owner-code-only'||JSON.stringify(parsed.phones)!==phoneExample))return sendError(res,403,'demo-example-only');
-        if(parsed.action==='digylog_suivie' && (parsed.apiToken||('ownerCode' in parsed && parsed.ownerCode!=='preview-owner-code-only')))return sendError(res,403,'demo-example-only');
+        if(parsed.action==='digylog_suivie' && (parsed.apiToken||('ownerCode' in parsed && parsed.ownerCode!=='preview-owner-code-only')||(parsed.op==='one'&&parsed.tracking!=='DEMO-1022')))return sendError(res,403,'demo-example-only');
         if(parsed.action&&!actions.has(parsed.action))return sendError(res,400,'preview-action');
       } else if(!req.headers['if-none-match']&&!url.searchParams.has('action')&&req.headers.referer) {
         const ref=new URL(req.headers.referer,'http://preview.invalid');if(ref.searchParams.get('slow')==='1')await wait(3500);

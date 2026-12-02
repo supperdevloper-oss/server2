@@ -97,8 +97,9 @@ def main():
         admin = replace_exact(admin, 'id="phoneOwner" type="password"', 'id="phoneOwner" readonly type="password"')
         admin = replace_exact(admin, 'id="phoneFile" type="file"', 'id="phoneFile" disabled type="file"')
         admin = replace_exact(admin, '/* @suivie-demo */',
-                              "owner.dataset.demo=key.dataset.demo='1';owner.value='preview-owner-code-only';controls();")
+                              "owner.dataset.demo=key.dataset.demo=tracking.dataset.demo='1';owner.value='preview-owner-code-only';tracking.value='DEMO-1022';controls();")
         admin = replace_exact(admin, 'id="svOwner" type="password"','id="svOwner" readonly type="password"')
+        admin = replace_exact(admin, 'id="svTracking" dir="ltr"','id="svTracking" readonly dir="ltr"')
         admin = replace_exact(admin, 'id="svKey" type="password"','id="svKey" disabled type="password"')
         # Its /demo filesystem is not the user's hosting path. Never give them
         # a plausible-looking cron command to copy out of the shared demo.

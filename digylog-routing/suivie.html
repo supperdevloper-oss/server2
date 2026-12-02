@@ -3,6 +3,7 @@
   <p id="svState" class="msg" role="status">كنقرا الحالة من الـCRM…</p>
   <p id="svPace" class="msg" aria-live="polite"></p>
   <p id="svCoverage"></p><p id="svProgress" class="sub" aria-live="polite"></p><p id="svWhen" class="sub"></p>
+  <p id="svBuild" class="sub"></p>
   <div id="svForm" hidden>
     <div class="entry"><label for="svOwner">كود المالك (نفس كود ZIP)</label><input id="svOwner" type="password" maxlength="256" autocomplete="off" /></div>
     <div class="entry" id="svKeyBox"><label for="svKey">Jeton API ديال نفس حساب Digylog</label><input id="svKey" type="password" maxlength="4103" autocomplete="new-password" />
@@ -11,6 +12,14 @@
     <div class="btns"><button type="button" class="primary" id="svEnable">فعّل مزامنة Suivie</button><button type="button" id="svPause" hidden>وقّف مزامنة Suivie فقط</button><button type="button" id="svRefresh">تحديث النتيجة</button></div>
   </div>
   <p id="svMsg" hidden class="msg" role="status"></p>
+  <div id="svProof" hidden>
+    <h3>فحص Tracking واحد دابا</h3>
+    <p>ما محتاجش تسنّى الدورة. دخل كود المالك لفوق ورقم الطرد. إلا تأكّدات Livrée أو Retour، كنحفظو غير Suivie وكنعاودو نقراو نفس السطر من السيرفر. هاد الفحص اختياري؛ Cron كيبقى كيفحص الجميع بوحدو.</p>
+    <label for="svTracking">Tracking ديال الطرد (ماشي Num ولا التليفون)</label>
+    <input id="svTracking" dir="ltr" maxlength="80" autocomplete="off" spellcheck="false" autocapitalize="characters" />
+    <div class="btns"><button type="button" class="primary" id="svOne">فحص وإصلاح هاد Tracking</button></div>
+    <p id="svOneResult" class="msg" hidden role="status" aria-live="polite"></p>
+  </div>
   <div id="svSchedule" hidden>
     <h2>باش تبقى خدامة حتى والـCRM مسدود</h2>
     <p>فلوحة الاستضافة → <bdi>Cron Jobs</bdi>، زيد مهمة وحدة <b>كل دقيقة</b> ولصق هاد الأمر. ما فيه لا Jeton لا كود المالك.</p>

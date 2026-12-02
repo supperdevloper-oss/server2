@@ -243,7 +243,8 @@ test('v3.6 sealed mid-sweep checkpoint, one-code split hint and read cooldown su
     .replace('function pv_sv_histories($codes,$token,$until=null,$lookup=null) {',"function pv_sv_histories($codes,$token,$until=null,$lookup=null) { file_put_contents(__DIR__.'/.clock',pv_sv_test_clock()+2);")
     .replace('function pv_sv_gets($paths,$token,$until) {',"function pv_sv_gets($paths,$token,$until) { if($paths)file_put_contents(__DIR__.'/.clock',pv_sv_test_clock()+3);");
   s.php.writeFile('/demo/api.php',api.slice(0,a)+timed+api.slice(b));s.advance(60);p=await cron(s);
-  assert.equal(p.lastAt,1800000085);assert.equal(p.revision,initial.revision);assert.equal(p.counts.checked,122);assert.equal(p.pace.checked,25);assert.equal(p.pace.written,24);assert.equal(p.counts.unverified,1);
+  assert.equal(p.lastAt,1800000088); // includes one bounded singleton recheck against the newer old watermark
+  assert.equal(p.revision,initial.revision);assert.equal(p.counts.checked,122);assert.equal(p.pace.checked,25);assert.equal(p.pace.written,24);assert.equal(p.counts.unverified,1);
   assert.deepEqual(s.orders().map(o=>o.livraison),rows.map((o,i)=>i>97&&i<122?(i%2?'Retour':'Livrée'):'Expédier vers'));assert.equal(s.php.fileExists('/demo/.demo-attempts.json'),false);
 });
 
@@ -315,4 +316,94 @@ test('a newer nonfinal current status prevents a later replay of an older delive
 test('one PHP lifetime never applies one seller status directory to a different credential',async t=>{
   const {php}=await createDemo();t.after(()=>php.exit());php.writeFile('/demo/dictionaries.php',`<?php register_shutdown_function(function(){ $out=[];foreach(['A'=>'Livrée *','B'=>'Refusée'] as $k=>$name){file_put_contents(__DIR__.'/.demo-routing.json',json_encode(['readKey'=>$k]));file_put_contents(__DIR__.'/.demo-carrier.json',json_encode(['/statuses'=>[200,[['id'=>119,'name'=>$name]]]]));for($i=0;$i<2;$i++) $out[]=pv_sv_directory($k,microtime(true)+15)[1][119];}file_put_contents(__DIR__.'/result.json',json_encode($out));});require __DIR__.'/api.php';`);
   await php.run({scriptPath:'/demo/dictionaries.php',relativeUri:'/api.php',method:'GET',headers:H});assert.deepEqual(JSON.parse(php.readFileAsText('/demo/result.json')),['Livrée','Livrée','other','other']);assert.deepEqual(JSON.parse(php.readFileAsText('/demo/.demo-suivie-calls.json')),{statuses:2});
+});
+
+// Synthetic wire responses consistent with the displayed times, not a capture
+// of the owner’s API or stored watermarks. An older generic
+// card clock is NOT the time of the final delivery transition.
+const panelAt='2026-12-02T10:02:09+00:00',cardAt='2026-12-02T01:18:25+00:00';
+function panelHistory(){return [ev('Livrée *',panelAt),ev('Confirmé par livreur *','2026-12-02T09:53:02+00:00'),ev('En cours de livraison',cardAt)]}
+async function seedSeen(s,entries){
+  s.put('fixture-seen.json',entries);s.php.writeFile('/demo/seed-seen.php',`<?php register_shutdown_function(function(){ $s=pv_sv_store();$c=pv_sv_cfg($s);$c['seen']=json_decode(file_get_contents(__DIR__.'/fixture-seen.json'),true);pv_sv_save($s,$c);});require __DIR__.'/api.php';`);
+  await s.php.run({scriptPath:'/demo/seed-seen.php',relativeUri:url,method:'POST',headers:H,body:Buffer.from(JSON.stringify({action:'digylog_suivie',op:'view',adminId:9001}))});
+}
+test('one existing cron fixes precise delivered-star transitions with an unsigned legacy other mark, an earlier infos clock and truncated bulk histories, at 25 distinct parcels/minute',async t=>{
+  const ids=Array.from({length:25},(_,i)=>'PROOF-'+(100+i)),rows=ids.map((tr,i)=>row(71+i,tr,{statut:'Confirmé'})),s=await site(t,rows),seen={};
+  for(const [i,tr] of ids.entries()){
+    s.history(tr,panelHistory());s.info(tr,{...(i%3?{traking:tr}:{}),status:'Livrée *',updatedAt:cardAt});seen[tr]=['other',Date.parse(panelAt)/1000,''];
+  }
+  // Bulk may also return an OLD but well-formed prefix for each parcel;
+  // per-Tracking GET, as used in the click viewer, has the complete timeline.
+  for(let i=0;i<10;i+=5){const keys=ids.slice(i,i+5);s.routes['/historics?trackings='+keys.join(',')]=[200,Object.fromEntries(keys.map(tr=>[tr,[ev('En cours de livraison',cardAt)]]))]}
+  s.save();await s.enable();await seedSeen(s,seen);const p=await cron(s);assert.equal(p.counts.checked,25);assert.equal(p.pace.written,25);assert.equal(p.counts.delivered,25);assert.equal(p.counts.unverified,0);
+  assert.ok(s.orders().every((o,i)=>o.livraison==='Livrée' && o.statut==='Confirmé' && o.tracking===ids[i]));assert.equal(s.php.fileExists('/demo/.demo-attempts.json'),false);
+  assert.deepEqual(s.counts(),{history:31,info:25});s.advance(60);const again=await cron(s);assert.equal(again.pace.written,0);assert.equal(again.counts.same,25);
+});
+
+// Native blue viewer first, then the explicit owner action against the same
+// CRM + synthetic seller. A successful read is not itself a writeback.
+test('blue viewer stays read-only; owner checks the same Tracking now: sealed mark, dated evidence, verified cell readback, no cursor spend or customer data in the report',async t=>{
+  const tr='CHECK-01',s=await site(t,[row(851,tr,{nom:'private fixture name',prix:195,dateCreation:'2024-02-10'})]);
+  s.history(tr,panelHistory().map((r,i)=>({...r,location:i?'Hub fixture':'Livrée au client'})));s.info(tr,{order:{status:'Livrée *',updated_at:cardAt}});s.save();
+  const active=await s.enable(),once=()=>s.op('one',{ownerCode,revision:active.revision,tracking:' check-01 '});const at=Date.parse(panelAt)/1000,earlier=Date.parse(cardAt)/1000;
+  await seedSeen(s,{[tr]:['other',at,'']});const before=s.txt('crm_data.json'),beforeCalls=s.counts();
+  const v=await s.req({action:'digylog_order_status',orderId:851,tracking:tr},H,'/api.php');assert.equal(v.httpStatusCode,200);const {order}=v.json;assert.equal(order.tracking,tr);assert.equal(order.source,'infos');assert.equal(order.status,'Livrée *');assert.equal(order.updatedAt,cardAt);assert.equal(order.history[0].date,panelAt);assert.equal(order.history[0].location,'Livrée au client');assert.equal(s.txt('crm_data.json'),before);
+  const r=await once();assert.equal(r.readerVersion,'3.6.3');assert.equal(r.cronReader,null);assert.deepEqual(r.counts,active.counts);assert.deepEqual(r.pace,active.pace);assert.equal(r.completed,0);assert.equal(r.revision,active.revision);
+  assert.deepEqual(r.one,{at:1800000000,outcome:'saved',before:'Expédier vers',after:'Livrée',viewerKey:'same',previous:{state:'other',at,signed:false},history:{state:'Livrée',at},historyReason:'ok',card:{state:'Livrée',at:earlier,echo:false},cardReason:'card-no-echo',decision:'star-agreement'});
+  assert.doesNotMatch(JSON.stringify(r),/private fixture name|CHECK-01|0600000000|fixture-not-a-real-key|owner-code-only|keyHash|Hub fixture/i);
+  assert.deepEqual(s.counts(),{history:beforeCalls.history+1,info:1});const persisted=s.read('crm_data.json');assert.deepEqual({...persisted,[K]:JSON.parse(before)[K]},JSON.parse(before));const cell=persisted[K].d[0],orig=JSON.parse(before)[K].d[0];assert.deepEqual(cell,{...orig,livraison:'Livrée',_u:cell._f.livraison,_f:{...orig._f,livraison:cell._f.livraison}});
+  const normal=await s.req(null,H,'/api.php','GET');assert.equal(normal.json[K].d[0].livraison,'Livrée','ordinary grid snapshot, not a diagnostic counter');
+  const calls=s.counts();assert.equal((await once()).one.outcome,'one-cooldown');assert.deepEqual(s.counts(),calls);s.advance(60);
+  const again=await once();assert.equal(again.one.outcome,'already');assert.equal(again.one.after,'Livrée');assert.equal(again.one.previous.at,at,'save the carrier transition clock, not earlier metadata or inspection time');assert.deepEqual(s.read('crm_data.json'),persisted);
+  const tick=await cron(s);assert.equal(tick.cronReader,'3.6.3');assert.equal(tick.pace.checked,1);assert.equal(tick.counts.same,1);assert.equal(tick.pace.written,0);assert.equal(s.php.fileExists('/demo/.demo-attempts.json'),false);
+});
+
+test('single check explains the actual sweep selector without any carrier read or cross-row write; owner, live admin, revision, allowed inputs and credential guards apply',async t=>{
+  const tr='OK-01',s=await site(t,[row(201,tr),row(202,'DUP-02'),row(203,' dup-02 ',{_del:1}),row(204,'',{dlTracking:'ALT-04'}),row(205,'DIFF-05',{Tracking:'OTHER-05'}),row(206,'DRAFT-06',{_d:1}),row(207,'ROW-07'),row(207,'TWIN-07'),row(208,'NUM-08',{idCmd:'num-08'}),row(209,'BAD-09',{_f:'bad'}),row(210,'0600000000')]);
+  const key='dedicated-read-fixture';s.put('.demo-routing.json',{readKey:key});s.history(tr,[ev('Reportée')]);s.save();const args={ownerCode,revision:'',tracking:tr};assert.equal((await s.op('one',args)).one.outcome,'disabled');
+  const active=await s.enable({apiToken:key});args.revision=active.revision;const calls=s.counts(),before=s.txt('crm_data.json');
+  for(const [patch,headers,code] of [[{ownerCode:'wrong'},H,403],[{adminId:9010},H,403],[{}, {...H,'Sec-Fetch-Site':'cross-site'},403],[{}, {},403],[{revision:'stale'},H,409],[{tracking:['OK-01']},H,422],[{tracking:'x/y'},H,422],[{status:'Livrée'},H,422],[{apiToken:key},H,422]])assert.equal((await s.call('one',{...args,...patch},headers)).httpStatusCode,code);
+  for(const [tracking,outcome] of [['MISSING-00','not-in-crm'],['DUP-02','tracking-duplicate'],['ALT-04','alternate-only'],['DIFF-05','tracking-conflict'],['DRAFT-06','not-published'],['ROW-07','row-id'],['NUM-08','not-parcel-code'],['BAD-09','invalid-row'],['0600000000','not-parcel-code']]){
+    const {one}=await s.op('one',{...args,tracking});assert.deepEqual(one,{at:1800000000,outcome,before:null,after:null});
+  }
+  assert.deepEqual(s.counts(),calls);assert.equal(s.txt('crm_data.json'),before);
+  let d=await s.op('one',args);assert.equal(d.one.viewerKey,'different');assert.equal(d.one.outcome,'nonterminal');assert.doesNotMatch(JSON.stringify(d),/dedicated-read-fixture|fixture-not-a-real-key|Synthetic only|OK-01/);
+  s.advance(60);s.routes['/historics?trackings='+tr]=[429,{message:'PRIVATE ERROR'}];s.save();d=await s.op('one',args);assert.equal(d.one.outcome,'carrier-busy');assert.equal(d.counts.checked,0);assert.ok(d.retry>=60);const deferred=s.counts();await cron(s,1);d=await s.op('one',args);assert.equal(d.one.outcome,'carrier-busy');assert.deepEqual(s.counts(),deferred);
+  s.advance(60);s.routes['/historics?trackings='+tr]=[401,{}];s.save();d=await s.op('one',args);assert.ok(d.held);assert.equal(d.one.outcome,'carrier-auth');s.advance(3600);assert.equal((await s.op('one',args)).one.outcome,'carrier-auth');assert.equal(s.txt('crm_data.json'),before);
+});
+
+test('precise star corroboration is not a watermark reset: newer/terminal/signed marks, date-only and ambiguous events, wrong identities and a location-only delivery are never repaired',async t=>{
+  const at=Date.parse(panelAt)/1000,day='2026-12-02',dayAt=Date.parse(day+'T00:00:00+01:00')/1000;
+  const ids=Array.from({length:15},(_,i)=>'GUARD-'+(100+i)),rows=ids.map((tr,i)=>row(300+i,tr,{livraison:[1,13,14].includes(i)?'Retour':'Expédier vers'})),s=await site(t,rows),seen={};
+  ids.forEach((tr,i)=>{s.history(tr,panelHistory());s.info(tr,{tracking:tr,status:'Livrée *',updatedAt:cardAt});seen[tr]=['other',at,''];
+    switch(i){
+      case 0:seen[tr][1]++;break; case 1:seen[tr][0]='Retour';break; case 2:seen[tr][2]='f'.repeat(64);break;
+      case 3:s.history(tr,[ev('Livrée *',day)]);seen[tr][1]=dayAt;s.info(tr,{tracking:tr,status:'Livrée *',updatedAt:'2026-11-28'});break;
+      case 4:s.history(tr,[ev('Livrée *',panelAt),ev('Retour',panelAt)]);break;
+      case 5:s.info(tr,{tracking:'NOT-THIS-PARCEL',status:'Livrée *',updatedAt:cardAt});break;
+      case 6:s.info(tr,{status:'Livrée',updatedAt:cardAt});break; // no echo AND no explicit corroborating star
+      case 7:s.info(tr,{tracking:tr,status:'Non livrée *',updatedAt:cardAt});break;
+      case 8:s.info(tr,{status:'Livrée *',updatedAt:'invalid'});break;
+      case 9:s.history(tr,[ev(6,panelAt)]);break; // numeric-only event at the ambiguous second
+      case 10:s.history(tr,[ev('Refusée',panelAt,{location:'Livrée au client',motif:'Livrée *'})]);break;
+      case 11:s.history(tr,[ev('Livrée *',panelAt,{tracking:'ANOTHER'})]);s.info(tr,{tracking:tr,status:'Livrée *',updatedAt:panelAt});break;
+      case 12:s.history(tr,[ev('Livrée *',panelAt),ev('Livrée *',panelAt)]);break; // nonunique top second
+      case 13:seen[tr][0]='Retour';s.info(tr,{tracking:tr,status:'Livrée *',updatedAt:panelAt});break;
+      case 14:seen[tr][0]='Retour';s.info(tr,{tracking:tr,status:'Livrée *'});break;
+    }
+  });s.save();const active=await s.enable();await seedSeen(s,seen);const before=s.txt('crm_data.json');const p=await cron(s);assert.equal(p.counts.checked,15);assert.equal(p.pace.written,0);assert.equal(s.txt('crm_data.json'),before);
+  const one=async i=>(await s.op('one',{tracking:ids[i],revision:active.revision,ownerCode})).one;let d=await one(0);assert.equal(d.outcome,'unverified');assert.equal(d.decision,'watermark-newer');assert.equal(d.previous.at,at+1);s.advance(60);d=await one(2);assert.equal(d.outcome,'unverified');assert.equal(d.decision,'watermark-tie');assert.ok(d.previous.signed);s.advance(60);d=await one(11);assert.equal(d.outcome,'unverified');assert.equal(d.historyReason,'wrong-parcel');assert.equal(s.txt('crm_data.json'),before);
+});
+
+test('a one-row check revalidates after I/O; both owner and cron refuse to claim a save when the fresh merged projection fails readback',async t=>{
+  const tr='VERIFY-01',s=await site(t,[row(900,tr)]);s.history(tr,[ev('Livrée *',panelAt)]);s.save();const active=await s.enable();const one=()=>s.op('one',{tracking:tr,revision:active.revision,ownerCode});
+  const api=s.txt('api.php'),d=s.read('crm_data.json');d[K].d[0]._u++;d[K].d[0].remarques='concurrent note';s.put('changed.json',d);
+  s.php.writeFile('/demo/api.php',api.replace('function pv_sv_get($path,$token,$until=null) {',"function pv_sv_get($path,$token,$until=null) { copy(__DIR__.'/changed.json',__DIR__.'/crm_data.json');"));
+  let p=await one();assert.equal(p.one.outcome,'row-changed');assert.equal(p.one.after,'Expédier vers');assert.deepEqual(s.read('crm_data.json'),d);
+  // Simulate a native writer acknowledging but failing to persist either the
+  // primary or journal. Verification must read storage, not the mutable $db.
+  s.php.writeFile('/demo/api.php',api.replace('function crm_write_all($data) {','function crm_write_all($data) { return true;').replace('function crm_journal_append($k, $t, $d) {','function crm_journal_append($k, $t, $d) { return;'));
+  s.advance(60);p=await one();assert.equal(p.one.outcome,'readback-mismatch');assert.equal(p.pace.written,0);assert.equal(p.one.previous,undefined);assert.deepEqual(s.read('crm_data.json'),d);
+  s.advance(60);p=await cron(s,1);assert.equal(p.issue,'readback-mismatch');assert.equal(p.pace.checked,0);assert.equal(p.counts.delivered,0);assert.deepEqual(s.read('crm_data.json'),d);
+  s.php.writeFile('/demo/api.php',api);s.advance(60);p=await cron(s);assert.equal(p.pace.written,1);assert.equal(s.orders()[0].livraison,'Livrée');assert.equal(s.orders()[0].remarques,'concurrent note');
 });

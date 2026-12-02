@@ -95,9 +95,13 @@ function pv_sv_fold($v) {
 // have ONE literal trailing star, separated by French typographic whitespace.
 // Do not strip qualifiers: "Non livrée *", partial deliveries and pending
 // returns are not terminal. Keep pv_sv_fold unchanged for old edge signatures.
-function pv_sv_label($v) {
+function pv_sv_label_text($v) {
   $v=trim(str_replace(["\u{00a0}","\u{202f}"],' ',pv_sv_fold($v)));
-  $v=str_replace("e\u{0301}",'e',$v);
+  return str_replace("e\u{0301}",'e',$v);
+}
+function pv_sv_star_text($v) { return is_string($v) && preg_match('/^livree[ \t]*\*$/D',pv_sv_label_text($v)); }
+function pv_sv_label($text) {
+  $v=pv_sv_label_text($text);
   if (in_array($v,['livre','livree','delivered'],true) || preg_match('/^livree[ \t]*\*$/D',$v)) return 'Livrée';
   if (in_array($v,['retour','retor','retourne','retournee','returned'],true)) return 'Retour';
   return 'other';
@@ -166,6 +170,18 @@ function pv_sv_status($r,$event=false,$lookup=null) {
   if (count($ids)>1 || ($unlisted && !$named)) return '?';
   return count($states)===1?(string)key($states):'?';
 }
+// Only an explicitly named status can identify the v3.6.1 starred-label
+// reclassification. Not a dashboard filter, motif, location or numeric ID.
+function pv_sv_named_star($row,$event=false) {
+  $keys=['status','statut','statusName','status_name'];
+  if ($event) $keys=array_merge($keys,['new value','newValue','new_value']);
+  foreach ($keys as $k) {
+    $v=$row[$k] ?? null;
+    if (pv_sv_star_text($v)) return true;
+    if (in_array($k,['status','statut'],true) && is_array($v) && (pv_sv_star_text($v['name'] ?? null) || pv_sv_star_text($v['label'] ?? null))) return true;
+  }
+  return false;
+}
 function pv_sv_echo_ok($r,$tr,$required=false) {
   $found=false;
   foreach (['tracking','traking','trackingNumber','tracking_number'] as $k) if (array_key_exists($k,$r)) {
@@ -188,33 +204,38 @@ function pv_sv_when($v) {
 }
 function pv_sv_history($events,$tr,$lookup=null) {
   $max=0; $dated=[];
-  if (!is_array($events) || count($events)>1500) return ['?',0];
+  if (!is_array($events) || count($events)>1500) return ['?',0,'why'=>'history-shape'];
   foreach ($events as $i=>$r) {
-    if (!is_int($i) || !is_array($r) || !pv_sv_echo_ok($r,$tr)) return ['?',0];
-    $type=$r['type'] ?? ''; if (!is_string($type)) return ['?',0];
-    $statusEvent=in_array(pv_sv_fold($type),['changement status','changement statut','changement de statut','status','statut','status change'],true);
+    if (!is_int($i) || !is_array($r)) return ['?',0,'why'=>'history-shape'];
+    if (!pv_sv_echo_ok($r,$tr)) return ['?',0,'why'=>'wrong-parcel'];
+    $type=$r['type'] ?? ''; if (!is_string($type)) return ['?',0,'why'=>'history-type'];
+    $statusEvent=in_array(pv_sv_fold($type),['changement status','changement statut','changement de statut','changement de status','status','statut','status change'],true);
+    $unknown=false;
     if (!$statusEvent && $type!=='') {
-      if (preg_match('/statut|status/i',$type)) return ['?',0]; // unknown status-event schema
-      continue; // e.g. an address change with a field called 'new value'
+      if (!preg_match('/statut|status/i',$type)) continue; // address/phone edit is not evidence
+      $unknown=true;
+    } elseif (!$statusEvent && !array_intersect_key($r,array_flip(pv_sv_status_fields()))) {
+      if (!array_intersect_key($r,array_flip(['new value','newValue','new_value']))) continue;
+      $unknown=true;
     }
-    if (!$statusEvent && !array_intersect_key($r,array_flip(['status','statut','statusName','status_name','idStatus','statusId','status_id','id_status']))) {
-      if (array_intersect_key($r,array_flip(['new value','newValue','new_value']))) return ['?',0];
-      continue;
-    }
-    $at=pv_sv_when($r['date'] ?? $r['updatedAt'] ?? $r['createdAt'] ?? null); if (!$at) return ['?',0];
-    $max=max($max,$at[0]); $dated[$i]=[$at,$statusEvent];
+    $date=$r['date'] ?? $r['updatedAt'] ?? $r['createdAt'] ?? null;
+    $at=pv_sv_when($date); if (!$at) return ['?',0,'why'=>'history-date'];
+    // Unknown *dated* status types cannot authorize a write, but don't
+    // discard a later unambiguous event just because an older type is opaque.
+    $max=max($max,$at[0]); $dated[$i]=[$at,$statusEvent,$unknown,$date];
   }
   $ends=[]; $top=[];
-  foreach ($dated as $i=>list($at,$statusEvent)) {
+  foreach ($dated as $i=>list($at,$statusEvent,$unknown,$date)) {
     if ($at[1]<$max) continue; // don't consult the directory for obsolete statuses
-    $r=$events[$i]; $v=pv_sv_status($r,$statusEvent,$lookup); $ends[$v]=max($ends[$v] ?? 0,$at[1]);
-    $top[]=[$at,$v,$r['old value'] ?? $r['oldValue'] ?? null,$r['new value'] ?? $r['newValue'] ?? null];
+    $r=$events[$i]; $v=$unknown?'?':pv_sv_status($r,$statusEvent,$lookup); $ends[$v]=max($ends[$v] ?? 0,$at[1]);
+    $top[]=[$at,$v,$r['old value'] ?? $r['oldValue'] ?? null,$r['new value'] ?? $r['newValue'] ?? null,
+      $v==='Livrée' && preg_match('/[ T]\d{2}:\d{2}:\d{2}/',$date) && pv_sv_named_star($r,$statusEvent)];
   }
-  $last=array_keys($ends); if (!$last) return ['?',0];
+  $last=array_keys($ends); if (!$last) return ['?',0,'why'=>'history-empty'];
   $sig=function($a,$b,$at){return hash('sha256',json_encode([$a,$b,$at]));};
   if (count($last)===1) {
     $e=$top[0]; $edge=count($top)===1 && is_string($e[2]) && is_string($e[3])?$sig(pv_sv_fold($e[2]),pv_sv_fold($e[3]),$e[0]):'';
-    return [$last[0],$max,$edge,[],$ends[$last[0]]];
+    return [$last[0],$max,$edge,[],$ends[$last[0]],'preciseStar'=>count($top)===1 && $e[4],'why'=>'history-status'];
   }
   // Many exports date all transitions on one day identically. When the wire
   // supplies a single connected old→new chain, its endpoint is explicit even
@@ -222,15 +243,15 @@ function pv_sv_history($events,$tr,$lookup=null) {
   $to=[]; $from=[]; $span=null;
   foreach ($top as $edge) {
     list($at,$v,$old,$new)=$edge;
-    if (($span!==null && $span!==$at) || $v==='?' || !is_string($old) || !is_string($new)) return ['?',$max];
+    if (($span!==null && $span!==$at) || $v==='?' || !is_string($old) || !is_string($new)) return ['?',$max,4=>max($ends),'why'=>'history-tie'];
     $span=$at; $a=pv_sv_fold($old); $b=pv_sv_fold($new);
-    if ($a==='' || $b==='' || $a===$b || isset($to[$a]) || isset($from[$b])) return ['?',$max];
+    if ($a==='' || $b==='' || $a===$b || isset($to[$a]) || isset($from[$b])) return ['?',$max,4=>max($ends),'why'=>'history-tie'];
     $to[$a]=$b; $from[$b]=$v;
   }
-  $heads=array_diff_key($to,$from); if (count($heads)!==1) return ['?',$max];
+  $heads=array_diff_key($to,$from); if (count($heads)!==1) return ['?',$max,4=>max($ends),'why'=>'history-tie'];
   $node=key($heads); $n=count($to); $trail=[];
   for ($i=0;$i<$n && isset($to[$node]);++$i) { $trail[]=$sig((string)$node,$to[$node],$span); $node=$to[$node]; }
-  if ($i!==$n || isset($to[$node])) return ['?',$max];
+  if ($i!==$n || isset($to[$node])) return ['?',$max,4=>max($ends),'why'=>'history-tie'];
   $end=array_pop($trail); return [$from[$node],$max,$end,$trail,$span[1]];
 }
 function pv_sv_histories($codes,$token,$until=null,$lookup=null) {
@@ -246,7 +267,7 @@ function pv_sv_history_reply($codes,$r,$lookup=null) {
     $tr=strtoupper((string)$k); if (!isset($wanted[$tr])) continue;
     // A genuinely empty list may be batch truncation. Duplicate normalized
     // keys, wrong echoes and malformed nonempty histories are NOT that case.
-    $out[$tr]=array_key_exists($tr,$out)?['?',0]:($events===[]?null:pv_sv_history($events,$tr,$lookup));
+    $out[$tr]=array_key_exists($tr,$out)?['?',0,'why'=>'history-duplicate']:($events===[]?null:pv_sv_history($events,$tr,$lookup));
   }
   // Unexpected nonempty envelope is not proof that a whole batch is absent.
   if ($j && !$out) {
@@ -255,22 +276,57 @@ function pv_sv_history_reply($codes,$r,$lookup=null) {
   }
   return ['', $out];
 }
-function pv_sv_info_reply($tr,$r,$floor,&$missing,$lookup,$after=null) {
-  $missing=false; $err=pv_sv_error($r);
-  // Not every account exposes current status on /infos. An optional endpoint
-  // denial or a missing echo is not evidence that the parcel has no history.
-  if ($r[0]===403 || in_array($err,['carrier-not-found','batch-large'],true)) { $missing=true; return ['', ['?',0]]; }
-  if ($err!=='') return [$err,null];
-  $j=pv_sv_json($r[1]); if ($j===null || !pv_sv_echo_ok($j,$tr)) return ['', ['?',0]];
-  $o=$j['order'] ?? $j;
-  if (!is_array($o) || pv_route_denial($o)!=='' || ($o!==$j && array_intersect_key($j,array_flip(pv_sv_status_fields()))) || !pv_sv_echo_ok($o,$tr)) return ['', ['?',0]];
-  if (!pv_sv_echo_ok($o,$tr,true) || !array_intersect_key($o,array_flip(pv_sv_status_fields()))) { $missing=true; return ['', ['?',0]]; }
+// Read a card as an observation BEFORE comparing clocks. Keep only typed,
+// non-identifying facts, never carrier payloads, names, addresses or tokens.
+function pv_sv_card($tr,$r,$lookup,$h,$prev) {
+  $c=['state'=>'?','at'=>0,'echo'=>false,'star'=>false,'why'=>'card-shape','missing'=>false];
+  $err=pv_sv_error($r);
+  if ($r[0]===403 || in_array($err,['carrier-not-found','batch-large'],true)) {
+    $c['why']=$r[0]===403?'card-denied':($err==='batch-large'?'batch-large':'card-missing'); $c['missing']=true; return ['',$c];
+  }
+  if ($err!=='') { $c['why']=$err; return [$err,$c]; }
+  $j=pv_sv_json($r[1]); if ($j===null) return ['',$c]; $o=$j['order'] ?? $j;
+  if (!is_array($o) || pv_route_denial($o)!=='' || ($o!==$j && array_intersect_key($j,array_flip(pv_sv_status_fields())))) return ['',$c];
+  if (!pv_sv_echo_ok($j,$tr) || !pv_sv_echo_ok($o,$tr)) { $c['why']='wrong-parcel'; return ['',$c]; }
+  $c['echo']=pv_sv_echo_ok($o,$tr,true);
+  if (!array_intersect_key($o,array_flip(pv_sv_status_fields()))) { $c['why']='card-no-status'; $c['missing']=true; return ['',$c]; }
   $date=$o['updatedAt'] ?? $o['updated_at'] ?? null; $at=pv_sv_when($date);
-  if (($date!==null && !$at) || ($at && $at[0]<$floor)) return ['', ['?',0]];
-  // An observation time is NOT a later carrier timestamp. Never promote a
-  // conflicting undated/same-day snapshot over a coherent nonfinal history.
-  if ($after!==null && (!$at || $at[0]<=$after)) return ['', ['?',0]];
-  return ['', [pv_sv_status($o,false,$lookup),$at?$at[0]:max($floor,time())]];
+  if ($date!==null && !$at) { $c['why']='card-date'; return ['',$c]; }
+  $c['at']=$at?$at[0]:0; $c['star']=pv_sv_named_star($o);
+  // Don't fetch an optional directory just to decode a stale custom number
+  // or an unidentified card. The tightly bounded star repair needs a NAME.
+  $stale=$at && ($at[0]<max($h[1],$prev[1]) || ($h[0]==='other' && $at[0]<=$h[4]));
+  $c['state']=pv_sv_status($o,false,(!$c['star'] && ($stale || !$c['echo']))?null:$lookup);
+  $c['why']=$c['state']==='?'?'card-status':(!$c['echo']?'card-no-echo':'ok');
+  $c['missing']=$c['why']==='card-no-echo'; return ['',$c];
+}
+function pv_sv_card_gate($c,$h,$prev) {
+  if (in_array($h['why'] ?? '',['wrong-parcel','history-duplicate','history-date','history-shape','history-type'],true)) return $h['why'];
+  if ($c['why']!=='ok') return $c['why']; // a lone /infos ALWAYS requires an exact echo
+  $at=$c['at']; $state=$c['state'];
+  if ($at && $at<max($h[1],$prev[1])) return 'card-clock';
+  // An undated card is useful for a missing history, not evidence that
+  // supersedes a contrary dated state. A known terminal mark needs strictly
+  // newer contrary evidence (a signed history extension was checked first).
+  if ($prev[1] && $state!==$prev[0] && (!$at || ($at===$prev[1] && pv_sv_terminal($prev[0])))) return 'watermark-conflict';
+  if ($h[1] && $state!==$h[0] && $at<=($h[4] ?? $h[1])) return 'card-clock';
+  // Even an agreeing card at the start of a date-only nonfinal event must
+  // not replace the history's end-of-day interval or its edge signature.
+  if ($h[0]==='other' && $at<=$h[4]) return 'card-clock';
+  return 'ok';
+}
+function pv_sv_terminal($v) { return $v==='Livrée' || $v==='Retour'; }
+function pv_sv_point($r) { return ['state'=>$r[0],'at'=>$r[1]]; }
+// The old 'other' mark may be unsigned for Livrée * at this very second.
+// Repair only on the unique, precisely dated, EXPLICIT starred latest event
+// in a fresh SINGLE-PARCEL keyed history, with an independently agreeing
+// current card from /order/{that code}/infos. A card with no echo may only
+// corroborate that bound event if it too explicitly says Livrée *. Never
+// use the card's earlier metadata clock as the delivery time, nor accept
+// a different signature, newer watermark, date-only tie or prior return.
+function pv_sv_star_agrees($h,$prev,$card) {
+  return $h[0]==='Livrée' && !empty($h['preciseStar']) && $prev[0]==='other' && $prev[1]===$h[1] && empty($prev[2]) &&
+    $card['state']==='Livrée' && $card['at']>0 && ($card['why']==='ok' || ($card['why']==='card-no-echo' && $card['star']));
 }
 function pv_sv_current_history($r,$prev) {
   $extended=!empty($prev[2]) && in_array($prev[2],$r[3] ?? [],true);
@@ -291,8 +347,8 @@ function pv_sv_wave_issue($replies,$optional) {
   }
   return $err;
 }
-function pv_sv_resolve($batch,$seen,$token,$until) {
-  $codes=array_map('strval',array_keys($batch)); $done=[]; $transient=0;
+function pv_sv_resolve($batch,$seen,$token,$until,$trace=null) {
+  $codes=array_map('strval',array_keys($batch)); $done=[]; $transient=0; $bulk=count($codes)>1;
   $dirIssue=''; $directory=null;
   $lookup=static function($id)use($token,$until,&$dirIssue,&$directory){
     if ($directory===null) $directory=pv_sv_directory($token,$until);
@@ -303,51 +359,58 @@ function pv_sv_resolve($batch,$seen,$token,$until) {
   $absent=['batch-large','carrier-not-found'];
   if ($err!=='' && !in_array($err,$absent,true)) return [$err,[]];
   foreach (array_chunk($codes,pv_sv_width()) as $wave) {
-    $infos=[]; $single=[]; $states=[]; $floor=[]; $nonfinal=[];
+    $infos=[]; $single=[]; $states=[]; $cards=[]; $after=[]; $failed=[];
     foreach ($wave as $tr) {
-      $r=$history[$tr] ?? ['?',0]; $prev=$seen[$tr] ?? ['',0];
-      $current=pv_sv_current_history($r,$prev);
-      // History can still end at Reportée although the seller already has
-      // a newer dated delivery for THIS parcel. Keep the dated nonterminal
-      // history if current infos is absent, contradictory, undated or older.
-      if ($current && $r[0]==='other') $nonfinal[$tr]=$r[4];
-      if (!$current || isset($nonfinal[$tr])) { $infos[$tr]='/order/'.rawurlencode($tr).'/infos'; $floor[$tr]=max($prev[1],$r[1]); }
-      $states[$tr]=$r;
+      $h=$history[$tr] ?? ['?',0,'why'=>'history-missing']; $prev=$seen[$tr] ?? ['',0]; $current=pv_sv_current_history($h,$prev);
+      if ($current && $h[0]==='other') $after[$tr]=$h[4];
+      if (!$current || isset($after[$tr])) { $infos[$tr]='/order/'.rawurlencode($tr).'/infos'; }
+      $states[$tr]=$h;
+      if ($trace) { $trace->history=pv_sv_point($h); $trace->historyReason=$h[0]==='?'?($h['why'] ?? 'history-status'):'ok'; if ($current && !isset($after[$tr])) $trace->decision='history'; }
     }
     $replies=pv_sv_gets($infos,$token,$until);
     if (($err=pv_sv_wave_issue($replies,true))!=='') return [$err,$transient<count($done)?$done:[]];
-    $failed=[];
     foreach ($infos as $tr=>$_) {
-      list($err,$r)=pv_sv_info_reply((string)$tr,$replies[$tr],$floor[$tr],$missing,$lookup,$nonfinal[$tr] ?? null);
+      $h=$states[$tr]; $prev=$seen[$tr] ?? ['',0];
+      list($err,$card)=pv_sv_card((string)$tr,$replies[$tr],$lookup,$h,$prev); $cards[$tr]=$card;
       if ($dirIssue!=='') return [$dirIssue,$done];
-      if (isset($nonfinal[$tr])) {
-        if ($err==='' && $r[0]!=='?') $states[$tr]=$r;
-        continue;
+      $gate=pv_sv_card_gate($card,$h,$prev);
+      if ($trace) { $trace->card=['state'=>$card['state'],'at'=>$card['at'],'echo'=>$card['echo']]; $trace->cardReason=$gate; }
+      if ($err!=='' && $err!=='carrier-unavailable') return [$err,$done];
+      if ($gate==='ok') {
+        $states[$tr]=[$card['state'],$card['at'] ?: max($h[1],$prev[1])]; if ($trace) $trace->decision='card'; continue;
       }
-      if ($err==='carrier-unavailable') { $failed[$tr]=true; $missing=true; $r=['?',0]; }
-      elseif ($err!=='') return [$err,$done];
-      $states[$tr]=$r;
-      // Some bulk responses omit keys even though the individual history is
-      // present. Try that exact key only if /infos could not supply a status.
-      // Don't override a contradictory echo, ambiguous tie or stale watermark.
-      if ($missing && count($codes)>1 && !isset($history[$tr])) $single[$tr]='/historics?trackings='.rawurlencode((string)$tr);
+      if (!isset($after[$tr])) $states[$tr]=['?',0];
+      if ($err!=='' && !isset($after[$tr])) $failed[$tr]=true;
+      if ($trace) {
+        $trace->decision=$gate;
+        if (isset($after[$tr])) $trace->decision='history-nonterminal';
+        elseif ($prev[1]>$h[1] && $prev[1]>$card['at']) $trace->decision='watermark-newer';
+        elseif ($h[1]>0 && $h[1]===$prev[1] && $h[0]!==$prev[0]) $trace->decision='watermark-tie';
+      }
+      // Same two sources for a one-row check and the automatic sweep. If
+      // bulk history is truncated, never let an older /infos date either
+      // mark it delivered OR silently mask the newer keyed delivery event.
+      $mayRepair=pv_sv_terminal($card['state']) && in_array($gate,['card-clock','card-no-echo'],true) &&
+        (!isset($history[$tr]) || ($h[0]!=='?' && ($h[0]==='other' || $h[0]===$card['state'])));
+      if (!$bulk && pv_sv_star_agrees($h,$prev,$card)) { $states[$tr]=$h; if ($trace) $trace->decision='star-agreement'; }
+      elseif ($bulk && ($mayRepair || (!isset($history[$tr]) && ($card['missing'] || $err!=='')))) $single[$tr]='/historics?trackings='.rawurlencode((string)$tr);
     }
-    unset($replies);
-    $replies=pv_sv_gets($single,$token,$until);
+    unset($replies); $replies=pv_sv_gets($single,$token,$until);
     if (($err=pv_sv_wave_issue($replies,false))!=='') return [$err,$transient<count($done)?$done:[]];
     foreach ($single as $tr=>$_) {
       list($err,$one)=pv_sv_history_reply([(string)$tr],$replies[$tr],$lookup);
       if ($dirIssue!=='') return [$dirIssue,$done];
-      if ($err==='carrier-unavailable') { $failed[$tr]=true; continue; }
+      if ($err==='carrier-unavailable') { if (!isset($after[$tr])) $failed[$tr]=true; continue; }
       if ($err!=='' && !in_array($err,$absent,true)) return [$err,$done];
-      if (isset($one[$tr]) && pv_sv_current_history($one[$tr],$seen[$tr] ?? ['',0])) {
-        $states[$tr]=$one[$tr]; unset($failed[$tr]);
-      }
+      if (!isset($one[$tr])) continue;
+      $q=$one[$tr]; $h=$history[$tr] ?? ['?',0]; $prev=$seen[$tr] ?? ['',0]; $card=$cards[$tr];
+      // Do not discard contrary newer/tied bulk evidence. A repair of a
+      // nonempty result must match the current card, not just another GET.
+      if ($q[1]<$h[1] || ($h[0]!==$q[0] && $q[1]<=($h[4] ?? $h[1])) ||
+          ($card['state']!=='?' && $card['state']!==$q[0])) continue;
+      if (pv_sv_current_history($q,$prev) || pv_sv_star_agrees($q,$prev,$card)) { $states[$tr]=$q; unset($failed[$tr]); }
     }
-    unset($replies);
-    $transient+=count($failed); $done+=$states; // selected order, not network completion order
+    unset($replies); $transient+=count($failed); $done+=$states;
   }
-  // A broken parcel cannot starve the entire sweep. If the whole group lost
-  // service, however, back off, don't claim progress, and retry the same cursor.
   return $transient===count($codes)?['carrier-unavailable',[]]:['',$done];
 }
