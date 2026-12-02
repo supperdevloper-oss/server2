@@ -286,6 +286,14 @@ test('Suivie on a phone: owner reuses the existing Jeton; the automatic sweep ch
   const ops=()=>posts.filter(v=>v.action==='digylog_suivie');assert.deepEqual(ops().map(x=>x.op),['view']);await p.locator('#svOwner').fill('preview-owner-code-only');await p.locator('#svEnable').click();
   await p.locator('#svProgress').getByText(/تفحص 3 · تبدّل لـLivrée: 1 · تبدّل لـRetour: 1/).waitFor();assert.deepEqual(ops().map(x=>x.op),['view','enable','step']);assert.equal(ops()[1].apiToken,'');
   assert.equal(await p.locator('#svOwner').inputValue(),'');assert.ok(await p.locator('#svKeyBox').isHidden());assert.match(await p.locator('#svCommand').inputValue(),/^php '\/demo\/api.php' --digylog-suivie '\/demo'$/);assert.match(await p.locator('#svCron').innerText(),/بلا Cron/);assert.equal(await p.evaluate(()=>document.body.scrollWidth>innerWidth+1),false);
+  assert.match(await p.locator('#svPace').innerText(),/الهدف: 25 طلبية فالدقيقة.*تفحص 3، وتبدّل Suivie ديال 2/);
+  // A scheduler has now checked in. Even the automatic page timer should
+  // only observe; no second "step", competing worker or extra seller reads.
+  php.writeFile('/demo/tick-ui.php',"<?php register_shutdown_function(function(){pv_sv_service('step',null,[],true);});require __DIR__.'/api.php';");
+  await php.run({scriptPath:'/demo/tick-ui.php',relativeUri:'/api.php?suivie=1',method:'POST',headers:{'Content-Type':'application/json','X-Sync-Token':'paraveda-preview-only','Sec-Fetch-Site':'same-origin'},body:Buffer.from(JSON.stringify({action:'digylog_suivie',op:'view',adminId:9001}))});
+  const n=read('.demo-suivie-calls.json');await p.clock.install();await p.locator('#svRefresh').click();await p.locator('#svPace').getByText(/غير كتعرض النتيجة/).waitFor();
+  const watch=p.waitForResponse(r=>r.url().includes('suivie=1') && r.request().postDataJSON()?.op==='view');await p.clock.fastForward(15100);await watch;
+  assert.deepEqual(ops().slice(-2).map(x=>x.op),['view','view']);assert.deepEqual(read('.demo-suivie-calls.json'),n);
   await p.getByRole('link',{name:'الرجوع للـCRM'}).click();for(const [tr,v] of [['A-123','Livrée'],['B-456','Retour'],['C-789','Expédier vers']]){
     const r=p.locator('tr[data-fill-idx]').filter({has:p.getByRole('button',{name:tr,exact:true})});await r.waitFor();assert.equal(await r.locator('td[data-field="livraison"] select').inputValue(),v);assert.equal(await r.locator('td[data-field="statut"] select').inputValue(),'Confirmé');
   }

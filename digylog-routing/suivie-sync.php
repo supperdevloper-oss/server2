@@ -3,7 +3,14 @@
  * retired delivery/phone auto guard, webhook, price migrations or generic POST.
  * Browser and local scheduler share a single worker lock, cooldown and cursor. */
 const PV_SV_SCOPE='all-tracked-final-v1';
-const PV_SV_BATCH=32;
+const PV_SV_PER_MINUTE=25; // eligible parcels actually checked, not writes or HTTP requests
+const PV_SV_GROUP=5;       // checkpoint between groups; never fan out over the backlog
+function pv_sv_minute() { return intdiv(time(),60)*60; }
+function pv_sv_pace($c) { return $c['pace'] ?? ['minute'=>0,'checked'=>0,'written'=>0]; }
+function pv_sv_room($c,$minute=null) {
+  $p=pv_sv_pace($c); return PV_SV_PER_MINUTE-($p['minute']>=($minute ?? pv_sv_minute())?$p['checked']:0);
+}
+function pv_sv_cron_recent($c) { return ($c['cronAt'] ?? 0)>time()-150; }
 function pv_sv_store() {
   $dirs=[__DIR__]; $other=__DIR__.'/../crm-paraveda-data';
   if (!@is_link($other) && @is_dir($other) && ($dir=@realpath($other)) && $dir!==__DIR__) $dirs[]=$dir;
@@ -21,6 +28,12 @@ function pv_sv_cfg($s) {
   if (!$s) return null;
   if (!@file_exists($s['config']) && !@is_link($s['config'])) return ['enabled'=>false,'revision'=>''];
   $c=pv_route_load($s,$s['config']);
+  if (isset($c['pace'])) {
+    $p=$c['pace'];
+    if (!is_array($p) || count($p)!==3 || !is_int($p['minute'] ?? null) || $p['minute']<0 || $p['minute']%60!==0 ||
+        !is_int($p['checked'] ?? null) || $p['checked']<0 || $p['checked']>PV_SV_PER_MINUTE ||
+        !is_int($p['written'] ?? null) || $p['written']<0 || $p['written']>$p['checked']) return null;
+  }
   return is_array($c) && ($c['scope'] ?? '')===PV_SV_SCOPE && is_bool($c['enabled'] ?? null) &&
     preg_match('/^[a-f0-9]{24}$/D',$c['revision'] ?? '') && is_array($c['seen'] ?? null) ? $c : null;
 }
@@ -41,7 +54,8 @@ function pv_sv_public($c,$coverage) {
   $root=$_SERVER['DOCUMENT_ROOT'] ?? __DIR__;
   return ['suivieVersion'=>1,'enabled'=>$c['enabled'],'revision'=>$c['revision'],'hasToken'=>pv_sv_token($c)!=='',
     'coverage'=>$coverage,'counts'=>$c['counts'] ?? pv_sv_counts(),'completed'=>$c['completed'] ?? 0,
-    'lastAt'=>$c['lastAt'] ?? 0,'cronAt'=>$c['cronAt'] ?? 0,'cronRecent'=>($c['cronAt'] ?? 0)>time()-420,'issue'=>$c['issue'] ?? '',
+    'lastAt'=>$c['lastAt'] ?? 0,'cronAt'=>$c['cronAt'] ?? 0,'cronRecent'=>pv_sv_cron_recent($c),'issue'=>$c['issue'] ?? '',
+    'pace'=>['target'=>PV_SV_PER_MINUTE]+pv_sv_pace($c),
     'held'=>!empty($c['held']),'retry'=>max(0,(int)($c['next'] ?? 0)-time()),
     'command'=>'php '.$quote(__FILE__).' --digylog-suivie '.$quote($root ?: __DIR__)];
 }
@@ -86,20 +100,20 @@ function pv_sv_select($admin,&$c) {
   $db=crm_read_raw_fresh();
   if ($admin!==null && (pv_route_user($db,$admin)['role'] ?? '')!=='admin') return ['admin-required'];
   $rows=pv_sv_rows($db); if ($rows===null) return ['snapshot-missing'];
-  $map=pv_sv_catalog($rows,$coverage); $cursor=$c['cursor'] ?? ''; $batch=[]; $chars=0; $last=true;
+  $map=pv_sv_catalog($rows,$coverage); $cursor=$c['cursor'] ?? ''; $batch=[]; $last=true;
   $c['seen']=array_intersect_key($c['seen'] ?? [],$map);
   if ($cursor==='' || !isset($c['ceiling'])) $c['ceiling']=(string)array_key_last($map);
   foreach ($map as $code=>$i) {
     $code=(string)$code; if (strcmp($code,$cursor)<=0) continue;
     if (strcmp($code,$c['ceiling'])>0) break; // a stream of arrivals cannot starve the next sweep
-    if (count($batch)>=($c['limit'] ?? PV_SV_BATCH) || $chars+strlen($code)>1600) { $last=false; break; }
-    $batch[$code]=pv_sv_bind($rows[$i]); $chars+=strlen($code)+1;
+    if (count($batch)>=PV_SV_GROUP) { $last=false; break; }
+    $batch[$code]=pv_sv_bind($rows[$i]);
   }
   return ['',$coverage,$batch,$last];
 }
 function pv_sv_probe($batch,$token) {
   if ($batch) {
-    list($err,)=pv_sv_histories(array_map('strval',array_slice(array_keys($batch),0,5)),$token);
+    list($err,)=pv_sv_histories(array_map('strval',array_keys($batch)),$token);
     if (!in_array($err,['carrier-not-found','batch-large'],true)) return $err;
   }
   // No history for the sample yet: verify the account's read-only directory.
@@ -152,70 +166,84 @@ function pv_sv_backoff($s,$c,$coverage,$err) {
   if (!pv_sv_save($s,$c)) return pv_sv_fail('private-dir');
   return pv_sv_ok(pv_sv_public($c,$coverage)); // no cursor advance, no partial batch apply
 }
-function pv_sv_step($s,$c,$admin,$coverage,$batch,$last,$cli) {
-  if (!$c['enabled'] || !empty($c['held']) || ($c['next'] ?? 0)>time()) return pv_sv_ok(pv_sv_public($c,$coverage));
+function pv_sv_step($s,$c,$admin,$coverage,$batch,$last,$cli,$until) {
+  $start=pv_sv_minute(); $room=pv_sv_room($c,$start);
+  if (!$c['enabled'] || !empty($c['held']) || ($c['next'] ?? 0)>time() || $room<=0) return pv_sv_ok(pv_sv_public($c,$coverage));
   if ($cli) $c['cronAt']=time();
   $token=pv_sv_token($c);
   if ($token==='' || !hash_equals($c['keyHash'],hash('sha256',$token))) return pv_sv_backoff($s,$c,$coverage,'key-changed');
-  $results=[]; $usedInfo=false;
-  if ($batch) {
-    list($err,$history)=pv_sv_histories(array_map('strval',array_keys($batch)),$token);
-    if (in_array($err,['batch-large','carrier-not-found'],true)) {
-      if (count($batch)>1) {
-        $c['resume']=$c['resume'] ?? (string)array_key_last($batch);
-        $c['limit']=max(1,intdiv(count($batch),2)); $c['next']=time()+4;
-        return pv_sv_save($s,$c)?pv_sv_ok(pv_sv_public($c,$coverage)):pv_sv_fail('private-dir');
-      }
-      $err=''; // confirm separately against exact infos; never guess a missing code
+  if (count($batch)>$room) { $batch=array_slice($batch,0,$room,true); $last=false; }
+  $results=[]; $err='';
+  if ($batch) list($err,$results)=pv_sv_resolve($batch,$c['seen'],$token,$until);
+  // No cursor movement / "checked" inflation on a failed read or write. Only
+  // a fully finished prefix can be checkpointed when the local time budget ends.
+  if ($err!=='' && $err!=='tick-end') return pv_sv_backoff($s,$c,$coverage,$err);
+  if ($err==='tick-end') {
+    if (!$results) {
+      if ($cli && !pv_sv_save($s,$c)) return pv_sv_fail('private-dir'); // heartbeat, not progress
+      return pv_sv_ok(['idle'=>true]+pv_sv_public($c,$coverage));
     }
-    if ($err!=='') return pv_sv_backoff($s,$c,$coverage,$err);
-    foreach ($batch as $code=>$_) {
-      $tr=(string)$code; $r=$history[$code] ?? ['?',0]; $prev=$c['seen'][$code] ?? ['',0];
-      $extended=!empty($prev[2]) && in_array($prev[2],$r[3] ?? [],true);
-      if ($r[0]==='?' || $r[1]<$prev[1] || ($r[1]===$prev[1] && $r[0]!==$prev[0] && !$extended)) {
-        // At most one additional GET per tick. Advance only over the finished
-        // prefix: many ambiguous/missing histories cannot starve later codes.
-        if ($usedInfo) { $last=false; break; } $usedInfo=true;
-        list($err,$r)=pv_sv_info($tr,$token,max($prev[1],$r[1]));
-        if ($err!=='') return pv_sv_backoff($s,$c,$coverage,$err);
-      }
-      $results[$code]=$r;
-    }
+    $last=false;
   }
-  $counts=$c['cursor']===''?pv_sv_counts():$c['counts'];
-  if (($err=pv_sv_commit($batch,$results,$admin,$counts))!=='') return pv_sv_fail($err,$err==='admin-required'?403:503);
+  $before=$c['cursor']===''?pv_sv_counts():$c['counts'];
+  $written=$before['delivered']+$before['returned'];
+  // A short CRM save in another tab needn't waste an entire cron minute. Retry
+  // just the local commit, with fresh locks/snapshot; never repeat seller GETs.
+  $lockEnd=min($until,microtime(true)+0.6);
+  do {
+    $counts=$before; $fail=pv_sv_commit($batch,$results,$admin,$counts);
+    if ($fail!=='crm-busy' || microtime(true)>=$lockEnd) break;
+    usleep(75000);
+  } while (true);
+  if ($fail==='admin-required') return pv_sv_fail($fail,403);
+  if ($fail!=='') return pv_sv_backoff($s,$c,$coverage,$fail);
   foreach ($results as $code=>$r) if ($r[0]!=='?') $c['seen'][$code]=array_slice($r,0,3);
+  $p=pv_sv_pace($c); $minute=max($start,pv_sv_minute());
+  if ($results) {
+    if ($p['minute']<$minute) $p=['minute'=>$minute,'checked'=>0,'written'=>0];
+    $p['checked']+=count($results); $p['written']+=$counts['delivered']+$counts['returned']-$written;
+    $c['pace']=$p;
+  }
   $c['counts']=$counts; $c['issue']=''; $c['held']=false; $c['failures']=0; $c['lastAt']=time();
-  $c['cursor']=$last?'':(string)array_key_last($results); $c['next']=time()+($last?300:4);
+  $c['cursor']=$last?'':(string)array_key_last($results);
+  // Anchor to the calendar minute, not finish time + 60. The latter would
+  // skip every other minute on a real once-per-minute scheduler. Keep v3.6's
+  // cursor, ceiling, counters and watermarks; discard obsolete split hints only.
+  unset($c['limit'],$c['resume']);
+  $c['next']=$last || $p['checked']>=PV_SV_PER_MINUTE?max($minute,$p['minute'])+60:0;
   if ($last) $c['completed']=time();
-  if ($last || (isset($c['resume']) && strcmp($c['cursor'],$c['resume'])>=0)) { $c['limit']=PV_SV_BATCH; unset($c['resume']); }
   return pv_sv_save($s,$c)?pv_sv_ok(pv_sv_public($c,$coverage)):pv_sv_fail('private-dir');
 }
-function pv_sv_service($op,$admin,$b=[],$cli=false) {
+function pv_sv_service($op,$admin,$b=[],$cli=false,$until=null) {
   $s=pv_sv_store(); $c=pv_sv_cfg($s); if ($c===null) return pv_sv_fail('private-config');
-  if ($cli && (!$c['enabled'] || ((!empty($c['held']) || ($c['next'] ?? 0)>time()) && ($c['cronAt'] ?? 0)>time()-240))) {
-    return pv_sv_ok(['idle'=>true,'issue'=>$c['issue'] ?? '','retry'=>max(0,($c['next'] ?? 0)-time())]);
-  }
+  if ($cli && !$c['enabled']) return pv_sv_ok(['idle'=>true]);
+  if (!$cli && $op==='step' && pv_sv_cron_recent($c)) $op='view'; // also protects already-open v3.6 pages
   $lock=null;
   if ($op!=='view') {
     if (in_array($op,['enable','pause'],true)) {
       $owner=pv_route_text($b['ownerCode'] ?? null,256);
       if ($owner==='' || !hash_equals(PV_ROUTE_OWNER_SHA256,hash('sha256',$owner))) return pv_sv_fail('owner-code',403);
     }
-    $lock=pv_route_lock($s,$busy); if (!$lock) return pv_sv_fail($busy?'suivie-busy':'busy-or-permission',$busy?409:503);
+    $lock=pv_route_lock($s,$busy);
+    if (!$lock) {
+      // A concurrent status tick is normal. An authorised browser observes the
+      // last committed progress instead of flashing an error or spawning work.
+      if ($busy && !$cli && $op==='step') return pv_sv_service('view',$admin);
+      return pv_sv_fail($busy?'suivie-busy':'busy-or-permission',$busy?409:503);
+    }
   }
   try {
     if (pv_sv_store()!==$s || ($c=pv_sv_cfg($s))===null) return pv_sv_fail('private-config');
-    if ($cli && (!$c['enabled'] || !empty($c['held']) || ($c['next'] ?? 0)>time())) {
-      if ($c['enabled'] && ($c['cronAt'] ?? 0)<=time()-240) {
+    if ($cli && (!$c['enabled'] || !empty($c['held']) || ($c['next'] ?? 0)>time() || pv_sv_room($c)<=0)) {
+      if ($c['enabled'] && ($c['cronAt'] ?? 0)<pv_sv_minute()) {
         $c['cronAt']=time(); if (!pv_sv_save($s,$c)) return pv_sv_fail('private-dir');
       }
-      return pv_sv_ok(['idle'=>true,'issue'=>$c['issue'] ?? '','retry'=>max(0,($c['next'] ?? 0)-time())]);
+      return pv_sv_ok(['idle'=>true,'issue'=>$c['issue'] ?? '']);
     }
     $plan=pv_sv_select($admin,$c); if ($plan[0]!=='') return pv_sv_fail($plan[0],$plan[0]==='admin-required'?403:503);
     list(,$coverage,$batch,$last)=$plan;
-    if ($op==='view') return pv_sv_ok(pv_sv_public($c,$coverage));
-    if ($op==='step') return pv_sv_step($s,$c,$admin,$coverage,$batch,$last,$cli);
+    if ($op==='view' || (!$cli && $op==='step' && pv_sv_cron_recent($c))) return pv_sv_ok(pv_sv_public($c,$coverage));
+    if ($op==='step') return pv_sv_step($s,$c,$admin,$coverage,$batch,$last,$cli,$until ?? microtime(true)+19);
     if (($b['revision'] ?? null)!==$c['revision']) return pv_sv_fail('stale-settings',409);
     if ($op==='enable') {
       if (($b['scope'] ?? null)!==PV_SV_SCOPE) return pv_sv_fail('suivie-scope',422);
@@ -228,7 +256,7 @@ function pv_sv_service($op,$admin,$b=[],$cli=false) {
       if ((pv_route_user(crm_read_raw_fresh(),$admin)['role'] ?? '')!=='admin') return pv_sv_fail('admin-required',403);
       $keyHash=hash('sha256',$token); $seen=($c['keyHash'] ?? '')===$keyHash?$c['seen']:[];
       $own=$input!=='' || !empty($c['ownKey']); $env=!$own && trim((string)getenv('DIGYLOG_API_TOKEN'))!=='';
-      $c=['enabled'=>true,'scope'=>PV_SV_SCOPE,'keyHash'=>$keyHash,'ownKey'=>$own,'webEnv'=>$env,'apiToken'=>$own||$env?$token:'',
+      $c=['enabled'=>true,'pace'=>pv_sv_pace($c),'scope'=>PV_SV_SCOPE,'keyHash'=>$keyHash,'ownKey'=>$own,'webEnv'=>$env,'apiToken'=>$own||$env?$token:'',
         'cursor'=>'','counts'=>pv_sv_counts(),'seen'=>$seen,'next'=>0];
     } elseif ($op==='pause' && $c['revision']!=='') { $c['enabled']=false; }
     else return pv_sv_fail('suivie-input',422);
@@ -248,13 +276,18 @@ function pv_sv_dispatch() {
   list($http,$reply)=pv_sv_service($op,$admin,$b); crm_out($reply,$http);
 }
 function pv_sv_cron() {
-  $end=microtime(true)+40;
-  for ($i=0;$i<8 && microtime(true)<$end;$i++) {
-    list($http,$r)=pv_sv_service('step',null,[],true);
-    if (($r['err'] ?? '')==='suivie-busy') return 0; // another cron/browser owns the same worker
+  $until=microtime(true)+48; $minute=pv_sv_minute(); $busy=0;
+  // One existing Hestia tick drains the shared allowance, even when EVERY
+  // tracking needs a second lookup. Release the worker lock between groups so
+  // pause takes effect. No sleep per parcel and no second daemon or cron job.
+  for ($i=0;$i<PV_SV_PER_MINUTE && microtime(true)<$until && pv_sv_minute()===$minute;$i++) {
+    list($http,$r)=pv_sv_service('step',null,[],true,$until);
+    if (($r['err'] ?? '')==='suivie-busy') {
+      if (++$busy>=4) break;
+      usleep(250000); continue;
+    }
     if ($http!==200 || !empty($r['issue'])) { echo 'Suivie: '.($r['err'] ?? $r['issue']).PHP_EOL; return 1; }
-    $wait=$r['retry'] ?? 0; if ($wait>5 || !empty($r['idle']) || microtime(true)+$wait>=$end) break;
-    if ($wait>0) sleep($wait);
+    if (!empty($r['idle']) || ($r['retry'] ?? 0)>0) break;
   }
   return 0;
 }

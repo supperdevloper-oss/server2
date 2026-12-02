@@ -14,7 +14,8 @@ async function site(t,rows,{restricted=true}={}) {
   const {php}=await createDemo({restricted});t.after(()=>php.exit());
   const txt=n=>php.readFileAsText('/demo/'+n),read=n=>JSON.parse(txt(n)),put=(n,v)=>php.writeFile('/demo/'+n,JSON.stringify(v));
   const db=read('crm_data.json');db[K].d=rows;db.custom_sheets_v1.d={Sheet:{headers:['X'],rows:[['unchanged']]}};put('crm_data.json',db);
-  let now=Math.floor(Date.now()/1000);const advance=(n=310)=>put('.clock',now+=n);advance(0);
+  let now=1800000000; // deterministic calendar minute, not the test machine clock
+  const advance=(n=310)=>put('.clock',now+=n);advance(0);
   const api=txt('api.php'),a=api.indexOf('function pv_sv_get('),b=api.indexOf('function pv_view_token()',a);
   assert.ok(a>0&&b>a);php.writeFile('/demo/api.php',api.slice(0,a)+"function pv_sv_test_clock(){return (int)file_get_contents(__DIR__.'/.clock');}\n"+api.slice(a,b).replace(/\btime\(\)/g,'pv_sv_test_clock()')+api.slice(b));
   const req=(body,headers=H,uri=url,method='POST')=>php.run({scriptPath:'/demo/api.php',relativeUri:uri,method,headers,...(body?{body:Buffer.from(JSON.stringify(body))}:{})});
@@ -32,11 +33,11 @@ test('Suivie reads all periods/statuses by unique saved tracking: writes exactly
   s.history('B-02',[ev('Retournée'),ev('Livrée','2026-03-01')]);s.history('C-03',[ev('Livré')]);s.history('0044',[ev('Livrée','2026-10-01'),ev('Retour en cours','2026-11-01')]);s.history('E-05',[ev(6)]);s.history('F-06',[ev('Annulée')]);s.history('G-07',[ev('Refusée')]);s.history('H-08',[ev('Non livrée')]);
   s.history('I-09',[ev(8)]);s.history('J-10',[ev('Retournée','25/11/2026',{'old value':'Livrée'}),ev('Livrée','25/11/2026',{'old value':'En cours de livraison'})]);s.save();
   const before=s.read('crm_data.json'),legacy=s.txt('digylog_cfg.json');const v=await s.op('view');assert.equal(v.enabled,false);assert.deepEqual(v.coverage,{published:16,eligible:10,without:1,review:5});assert.deepEqual(s.counts(),{});
-  await s.enable();assert.deepEqual(s.read('crm_data.json'),before);const result=await s.op('step');assert.ok(result.completed);assert.deepEqual(result.counts,{checked:10,delivered:2,returned:3,same:1,other:4,unverified:0,changedRow:0});assert.equal(s.counts().info,undefined);
+  await s.enable();assert.deepEqual(s.read('crm_data.json'),before);const partial=await s.op('step');assert.equal(partial.counts.checked,5);assert.equal(partial.completed,0);const result=await s.op('step');assert.ok(result.completed);assert.deepEqual(result.counts,{checked:10,delivered:2,returned:3,same:1,other:4,unverified:0,changedRow:0});assert.equal(s.counts().info,undefined);
   const changed=s.read('crm_data.json'),expect=new Map([[0,'Livrée'],[1,'Retour'],[2,'Livrée'],[8,'Retour'],[9,'Retour']]);
   rows.forEach((o,i)=>{const n=changed[K].d[i];if(expect.has(i)){const stamp=n._f.livraison;assert.ok(stamp>o._f.livraison);assert.deepEqual(n,{...o,livraison:expect.get(i),_u:stamp,_f:{...o._f,livraison:stamp}})}else assert.deepEqual(n,o)});
   assert.deepEqual({...changed,[K]:before[K]},before);const n=s.counts().history;assert.equal((await s.op('step')).counts.checked,10);assert.equal(s.counts().history,n);
-  s.advance();const repeat=await s.op('step');assert.equal(repeat.counts.same,6);assert.equal(repeat.counts.delivered+repeat.counts.returned,0);assert.deepEqual(s.read('crm_data.json'),changed);
+  s.advance();await s.op('step');const repeat=await s.op('step');assert.equal(repeat.counts.same,6);assert.equal(repeat.counts.delivered+repeat.counts.returned,0);assert.deepEqual(s.read('crm_data.json'),changed);
   assert.equal(s.txt('digylog_cfg.json'),legacy);assert.equal(s.php.fileExists('/demo/.demo-attempts.json'),false);assert.equal(s.php.fileExists('/demo/.pv-digylog-config.php'),false);
 });
 
@@ -59,7 +60,7 @@ test('Suivie never uses an older terminal event, unordered conflicting ties, a w
   s.history('A-01',[ev('Livrée','2026-11-25'),ev('En transit','2026-11-25')]);s.info('A-01',{order:{traking:'WRONG',status:'Livrée'}});
   s.history('B-02',[ev('Retournée','2026-11-25',{idStatus:6})]);s.info('B-02',{data:{order:{tracking:'b-02',status:{name:'Retournée',id:8},updatedAt:'2026-11-26'}}});
   s.history('C-03',[ev('Non livrée')]);s.history('D-04',[ev('Livrée','2026-11-20')]);s.save();await s.enable();
-  let p=await s.op('step');assert.equal(p.completed,0);assert.equal(p.counts.unverified,1);s.advance(5);p=await s.op('step');assert.ok(p.completed);assert.equal(p.counts.checked,4);assert.equal(p.counts.returned,1);assert.equal(p.counts.other,1);assert.equal(s.counts().info,2);
+  let p=await s.op('step');assert.equal(p.counts.unverified,1);assert.ok(p.completed);assert.equal(p.counts.checked,4);assert.equal(p.counts.returned,1);assert.equal(p.counts.other,1);assert.equal(s.counts().info,2);
   assert.deepEqual(s.orders().map(o=>o.livraison),['Expédier vers','Retour','Expédier vers','Livrée']);
   // Late, older history and stale infos may not turn the returned parcel back into delivered.
   s.history('A-01',[ev('Reportée')]);s.history('B-02',[ev('Livrée','2026-11-01')]);s.info('B-02',{tracking:'B-02',status:'Livrée',updatedAt:'2026-11-20'});s.history('D-04',[ev('Retournée','2026-11-26')]);s.save();s.advance();p=await s.op('step');assert.equal(p.counts.unverified,1);assert.deepEqual(s.orders().map(o=>o.livraison),['Expédier vers','Retour','Expédier vers','Retour']);
@@ -73,7 +74,7 @@ test('Suivie revalidates row identity, ownership and field clocks after network 
   for(const tr of ['A-01','B-02','C-03','D-04'])s.history(tr,[ev('Livrée')]);s.save();await s.enable();
   // Simulate an independent CRM save while the carrier GET is in flight. Done with no CRM lock held.
   const mirror=structuredClone(s.db);mirror[K].t+=10000;mirror[K].d[0]._f.livraison+=10;mirror[K].d[0].livraison='Retour';mirror[K].d[1].remarques='Keep mirror note';mirror[K].d.push(row(99,'c-03',{_d:1}));mirror[K].d[3].tracking='OTHER';
-  s.php.mkdir('/crm-paraveda-data');const api=s.txt('api.php').replace('function pv_sv_get($path,$token) {',"function pv_sv_get($path,$token) { copy(__DIR__.'/next.json','/crm-paraveda-data/crm_data.json');");s.put('next.json',mirror);s.php.writeFile('/demo/api.php',api);
+  s.php.mkdir('/crm-paraveda-data');const api=s.txt('api.php').replace('function pv_sv_get($path,$token,$until=null) {',"function pv_sv_get($path,$token,$until=null) { copy(__DIR__.'/next.json','/crm-paraveda-data/crm_data.json');");s.put('next.json',mirror);s.php.writeFile('/demo/api.php',api);
   const p=await s.op('step');assert.equal(p.counts.changedRow,3);assert.equal(p.counts.delivered,1);assert.deepEqual(s.orders().map(o=>o.livraison),['Retour','Livrée','Expédier vers','Expédier vers','Expédier vers']);assert.equal(s.orders()[1].remarques,'Keep mirror note');
   assert.deepEqual(s.read('crm_data.json'),JSON.parse(s.php.readFileAsText('/crm-paraveda-data/crm_data.json')));
 });
@@ -89,14 +90,14 @@ test('same-day transition extension beats the previous terminal watermark; a tru
 
 test('bounded sweeps visit the tail, retry missing/oversized/ambiguous evidence safely and revisit new codes on either side of the cursor',async t=>{
   const ids=Array.from({length:67},(_,i)=>'T-'+String(i).padStart(3,'0')),s=await site(t,ids.map((tr,i)=>row(i+1,tr)));
-  for(const tr of ids)s.history(tr,[ev('Livrée')]);s.routes['/historics?trackings='+ids.slice(0,32).join(',')]=[413,{}];s.history(ids[20],[]);s.routes['/order/'+ids[20]+'/infos']=[403,{}];s.routes['/historics?trackings='+ids[58]]=[404,{}];s.save();await s.enable();
-  let p=await s.op('step');assert.equal(p.counts.checked,0);assert.deepEqual(s.orders().map(o=>o.livraison),ids.map(()=>'Expédier vers'));
-  s.advance(6);p=await s.op('step');assert.equal(p.counts.delivered,16);assert.equal(p.completed,0);const d=s.read('crm_data.json');d[K].d.push(row(200,'A-new'),row(201,'Z-new'));d[K].t+=10000;s.put('crm_data.json',d);
+  for(const tr of ids)s.history(tr,[ev('Livrée')]);s.routes['/historics?trackings='+ids.slice(0,5).join(',')]=[413,{}];s.history(ids[20],[]);s.routes['/order/'+ids[20]+'/infos']=[403,{}];s.routes['/historics?trackings='+ids[58]]=[404,{}];s.save();await s.enable();
+  let p=await s.op('step');assert.equal(p.counts.checked,5);assert.deepEqual(s.orders().map(o=>o.livraison),ids.map((_,i)=>i<5?'Livrée':'Expédier vers'));
+  s.advance(6);p=await s.op('step');assert.equal(p.counts.delivered,10);assert.equal(p.completed,0);const d=s.read('crm_data.json');d[K].d.push(row(200,'A-new'),row(201,'Z-new'));d[K].t+=10000;s.put('crm_data.json',d);
   s.history('A-NEW',[ev('Retournée')]);s.history('Z-NEW',[ev('Retournée')]);s.save();
   for(let n=0;n<45&&!p.completed;n++){s.advance(6);p=await s.op('step')}
   assert.ok(p.completed);assert.equal(p.counts.checked,67);assert.equal(p.counts.delivered,65);assert.equal(p.counts.unverified,2);assert.deepEqual(s.orders().slice(-2).map(o=>o.livraison),['Expédier vers','Expédier vers']);
-  s.advance();const firstPass=p.completed;delete s.routes['/historics?trackings='+ids.slice(0,32).join(',')];s.history(ids[20],[ev('Livrée')]);s.history(ids[58],[ev('Livrée')]);s.save();
-  for(let n=0;n<10&&p.completed===firstPass;n++){s.advance(6);p=await s.op('step')}
+  s.advance();const firstPass=p.completed;delete s.routes['/historics?trackings='+ids.slice(0,5).join(',')];s.history(ids[20],[ev('Livrée')]);s.history(ids[58],[ev('Livrée')]);s.save();
+  for(let n=0;n<45&&p.completed===firstPass;n++){s.advance(6);p=await s.op('step')}
   assert.ok(p.completed>firstPass);assert.deepEqual(p.counts,{checked:69,delivered:2,returned:2,same:65,other:0,unverified:0,changedRow:0});assert.equal(s.php.fileExists('/demo/.demo-attempts.json'),false);
 });
 
@@ -111,12 +112,12 @@ test('actual unattended CLI runs without browser headers or a web-only environme
   const r=await php.cli(['php','/demo/runner.php','--digylog-suivie','/demo']);const [out,status]=await Promise.all([r.stdoutText,r.exitCode]);assert.equal(status,0,out);assert.deepEqual(JSON.parse(out),[['Retour','Livrée'],true,true,false,false]);
 });
 
-test('Suivie selects across 2,646 published + 450 deleted rows with separate mirror under a 64 MiB PHP budget, only 32 per carrier batch',async t=>{
+test('Suivie selects across 2,646 published + 450 deleted rows with separate mirror under a 64 MiB PHP budget, five-group minute with bounded I/O',async t=>{
   const n=2646,old=Date.now()-500000;const rows=Array.from({length:n+450},(_,i)=>{const tr='S'+String(200000+i)+'CA',o=row(1796000000000000+i,tr,{nom:'Synthetic '+i,agent:i%2?'Meryam':'Hafida',_u:old,prix:190,qte:1,produit:'Article',adresse:'Adresse fictive '+i,ville:'Agadir',remarques:'note de test '.repeat(5),dateExp:'2024-04-05',commission:20,statut:'Confirmé',livraison:'Livrée',originLead:'Leader',waitingExitedAgent:'Meryam',waitingExitedQty:1,waitingExitedAt:old,waitingExitedClient:'Synthetic '+i,waitingExitedDate:'2024-04-05',waitingExitedBy:'fixture',carosellFlag:'',carousell:'',upsell:0,link:'',fees:''});o._f=Object.fromEntries(Object.keys(o).filter(k=>!k.startsWith('_')).map(k=>[k,old]));if(i>=n)o._del=1;return o;});
   const s=await site(t,rows,{restricted:false});s.php.mkdir('/crm-paraveda-data');s.php.writeFile('/crm-paraveda-data/crm_data.json',' '+s.txt('crm_data.json'));
-  for(const o of rows.slice(0,32))s.history(o.tracking,[ev('Retournée')]);s.save();await setPhpIniEntries(s.php,{memory_limit:'64M'});
-  const a=await s.enable();assert.deepEqual(a.coverage,{published:n,eligible:n,without:0,review:0});const p=await s.op('step');assert.equal(p.counts.returned,32);assert.equal(p.completed,0);assert.equal(s.counts().history,2);assert.equal(s.counts().info,undefined);
-  const d=s.orders();assert.equal(d.length,n+450);assert.ok(d.every((o,i)=>o.livraison===(i<32?'Retour':'Livrée')));assert.equal(s.php.readFileAsText('/crm-paraveda-data/crm_data.json'),s.txt('crm_data.json'));
+  for(const o of rows.slice(0,25))s.history(o.tracking,[ev('Retournée')]);s.save();await setPhpIniEntries(s.php,{memory_limit:'64M'});
+  const a=await s.enable();assert.deepEqual(a.coverage,{published:n,eligible:n,without:0,review:0});let p;for(let i=0;i<6;i++)p=await s.op('step');assert.equal(p.counts.returned,25);assert.equal(p.pace.checked,25);assert.equal(p.completed,0);assert.equal(s.counts().history,6);assert.equal(s.counts().info,undefined);
+  const d=s.orders();assert.equal(d.length,n+450);assert.ok(d.every((o,i)=>o.livraison===(i<25?'Retour':'Livrée')));assert.equal(s.php.readFileAsText('/crm-paraveda-data/crm_data.json'),s.txt('crm_data.json'));
 });
 
 test('real Suivie transport contract offline: only a bounded Seller GET, no redirect, no customer data in the request; oversized or interrupted bodies cannot become evidence',async t=>{
@@ -136,4 +137,112 @@ list($err,$res)=pv_sv_histories(['S-01','S-02'],'synthetic-key');$chunks=[str_re
 $chunks=['{"S-01":[]}'];$failed=true;$cut=pv_sv_histories(['S-01'],'synthetic-key');echo json_encode([$calls,$err,$res['S-01'][0],$over,$cut]);`;
   php.writeFile('/demo/transport.php',mock);const r=await php.run({scriptPath:'/demo/transport.php'});const [calls,err,state,over,cut]=r.json;
   assert.deepEqual(calls[0],['https://api.digylog.com/api/v2/seller/historics?trackings=S-01,S-02',true,false,3,7,['Accept: application/json','Referer: https://apiseller.digylog.com','Authorization: Bearer synthetic-key'],false]);assert.equal(err,'');assert.equal(state,'Livrée');assert.deepEqual(over,['batch-large',[]]);assert.deepEqual(cut,['carrier-unavailable',[]]);
+});
+
+// Execute the actual, single-use CLI SAPI against a copy of this synthetic
+// site's disk, then carry its persisted state back to the web SAPI. No server,
+// network access, real throttle sleeps, or HTTP stand-in for the cron command.
+async function cron(s,exit=0) {
+  const {php}=await createDemo();const disk=['crm_data.json',cfg,'journal.log','.demo-suivie-calls.json'];
+  for(const n of [...disk,'api.php','.clock','.demo-carrier.json','.demo-routing.json','digylog_cfg.json'])if(s.php.fileExists('/demo/'+n))php.writeFile('/demo/'+n,s.txt(n));
+  php.writeFile('/demo/cron.php',`<?php register_shutdown_function(function(){ $out=[];foreach(${JSON.stringify(disk)} as $n)if(is_file(__DIR__.'/'.$n))$out[$n]=file_get_contents(__DIR__.'/'.$n);echo "\\nRESULT:".json_encode($out); });require __DIR__.'/api.php';`);
+  const r=await php.cli(['php','/demo/cron.php','--digylog-suivie','/demo']);const [text,status]=await Promise.all([r.stdoutText,r.exitCode]);const [message,data]=text.split('\nRESULT:');assert.equal(status,exit,message);
+  for(const [n,v] of Object.entries(JSON.parse(data)))s.php.writeFile('/demo/'+n,v);
+  return s.op('view');
+}
+
+test('real minute scheduler sustains 25 exact writebacks in consecutive calendar minutes despite missing bulk history; same-minute tab/cron reentry cannot double spend',async t=>{
+  const rows=Array.from({length:57},(_,i)=>row(101+i,'S-'+(300+i))),s=await site(t,rows);
+  for(const [i,o] of rows.entries())s.info(o.tracking,{tracking:o.tracking,status:i%2?'Retournée':'Livrée'});s.save();await s.enable();
+  // A web tab got there first, while the scheduled job had not started. The
+  // other twenty slots remain available to that SAME minute's one CLI tick.
+  let p=await s.op('step');assert.deepEqual(p.pace,{target:25,minute:1800000000,checked:5,written:5});
+  p=await cron(s);assert.equal(p.counts.checked,25);assert.equal(p.pace.written,25);assert.equal(p.cronRecent,true);assert.equal(p.retry,60);
+  const calls=s.counts();await s.op('step');p=await cron(s);assert.deepEqual(s.counts(),calls);assert.equal(p.counts.checked,25);
+  // Only 1 bulk GET per five; every missing status gets an exact, independently
+  // matched infos lookup. No N extra histories when infos was already sufficient.
+  assert.deepEqual(calls,{history:6,info:25});
+  s.advance(60);p=await s.op('step');assert.equal(p.pace.checked,25);assert.deepEqual(s.counts(),calls,'browser only observes a recent cron');
+  p=await cron(s);assert.deepEqual(p.pace,{target:25,minute:1800000060,checked:25,written:25});assert.equal(p.counts.checked,50);assert.equal(p.completed,0);
+  s.advance(60);p=await cron(s);assert.equal(p.pace.checked,7);assert.equal(p.pace.written,7);assert.ok(p.completed);assert.equal(p.counts.checked,57);
+  assert.deepEqual(s.orders().map(o=>o.livraison),rows.map((_,i)=>i%2?'Retour':'Livrée'));assert.equal(s.php.fileExists('/demo/.demo-attempts.json'),false);
+  s.advance(60);p=await cron(s);assert.equal(p.pace.checked,25);assert.equal(p.pace.written,0);assert.equal(p.counts.same,25); // rechecking isn't 25 mutations
+});
+
+test('partial bulk replies use singleton keyed histories when infos lacks a status, never positional results or contradictory infos; 429 pauses the entire wave and resumes its cursor',async t=>{
+  const ids=Array.from({length:25},(_,i)=>'S-'+(400+i)),s=await site(t,ids.map((tr,i)=>row(i+1,tr)));
+  for(let i=0;i<ids.length;i+=5){const [a,b,c,d,e]=ids.slice(i,i+5);
+    s.routes['/historics?trackings='+ids.slice(i,i+5).join(',')]=[200,{[a]:[ev('Retournée')],[b]:[]}];
+    s.history(b,[ev('Livrée')]);s.info(b,{order:{hub_id:1}});s.info(c,{traking:c,status:'Livrée'});
+    s.info(d,{traking:'OTHER',status:'Livrée'});s.history(d,[ev('Retournée')]); // wrong echo never "repaired" into a write
+    s.history(e,[ev('Refusée'),ev('Livrée','2024-01-01')]);
+  }
+  const fail='/order/'+ids[12]+'/infos';const good=s.routes[fail];s.routes[fail]=[429,{}];s.save();await s.enable();
+  let p=await cron(s,1);assert.equal(p.issue,'carrier-busy');assert.equal(p.counts.checked,10);assert.equal(p.pace.written,6);assert.ok(p.retry>=60);
+  const n=s.counts();await cron(s,1);assert.deepEqual(s.counts(),n,'no requests while deferred');assert.ok(s.orders().slice(10).every(o=>o.livraison==='Expédier vers'));
+  s.routes[fail]=good;s.save();s.advance(60);p=await cron(s);assert.equal(p.pace.checked,15);assert.equal(p.pace.written,9);assert.ok(p.completed);assert.equal(p.issue,'');
+  assert.deepEqual(p.counts,{checked:25,returned:5,delivered:10,same:0,other:5,unverified:5,changedRow:0});assert.deepEqual(s.orders().map(o=>o.livraison),ids.map((_,i)=>['Retour','Livrée','Livrée','Expédier vers','Expédier vers'][i%5]));
+});
+
+test('serial-only host and a local deadline: count only the completed prefix, then pick up its tail; pause still stops cron',async t=>{
+  const ids=Array.from({length:30},(_,i)=>'T-'+(120+i)),s=await site(t,ids.map((tr,i)=>row(i+1,tr)));
+  s.php.writeFile('/demo/api.php',s.txt('api.php').replace('function pv_sv_width() { return PV_SV_GROUP; }','function pv_sv_width() { return 1; }'));
+  for(const tr of ids)s.info(tr,{tracking:tr,status:'Retournée'});const stop='/order/'+ids[2]+'/infos',saved=s.routes[stop];s.routes[stop]=[0,{},'tick-end'];s.save();await s.enable();
+  let p=await s.op('step');assert.equal(p.counts.checked,2);assert.equal(p.counts.returned,2);assert.equal(p.pace.checked,2);assert.equal(p.completed,0);assert.ok(s.orders().slice(2).every(o=>o.livraison==='Expédier vers'));
+  s.routes[stop]=saved;s.save();p=await cron(s);assert.equal(p.counts.checked,25);assert.equal(p.pace.written,25);assert.ok(s.orders().slice(0,25).every(o=>o.livraison==='Retour'));assert.ok(s.orders().slice(25).every(o=>o.livraison==='Expédier vers'));
+  await s.op('pause',{ownerCode,revision:p.revision});s.advance(60);const calls=s.counts();assert.equal((await cron(s)).enabled,false);assert.deepEqual(s.counts(),calls);
+});
+
+test('production cURL multi wave with offline handles: five bounded GETs, out-of-order and interrupted responses stay bound to their parcel; every handle removed and closed',async t=>{
+  const {php}=await createDemo();t.after(()=>php.exit());const base=php.readFileAsText('/demo/api.php').match(/^function crm_dl_base\(\) \{[^\n]+\}/m)[0];
+  const transport=readFileSync(new URL('../digylog-routing/suivie-carrier.php',import.meta.url),'utf8').replace(/^<\?php\n/,'').replace(/\bcurl_/g,'wire_');
+  const script=`<?php
+const PV_SV_GROUP=5;
+function wire_init($url){return (object)['url'=>$url,'k'=>basename(dirname($url)),'http'=>200];}
+function wire_setopt_array($ch,$o){$ch->opts=$o;return true;}
+function wire_exec($ch){throw new Exception('unexpected serial call');}
+function wire_getinfo($ch,$k){return $ch->http;}
+function wire_close($ch){$GLOBALS['closed'][]=$ch->k;}
+function wire_multi_init(){return (object)['pending'=>[],'msg'=>[]];}
+function wire_multi_add_handle($m,$ch){$m->pending[]=$ch;$o=$ch->opts;$GLOBALS['wire'][]=[$ch->url,$o[CURLOPT_HTTPGET],$o[CURLOPT_FOLLOWLOCATION],$o[CURLOPT_TIMEOUT],$o[CURLOPT_HTTPHEADER],isset($o[CURLOPT_POSTFIELDS])];return CURLM_OK;}
+function wire_multi_exec($m,&$active){$ch=array_pop($m->pending);$put=$ch->opts[CURLOPT_WRITEFUNCTION];$k=$ch->k;$ok=$put($ch,$k)===strlen($k);if($k==='T-3')$ok=$put($ch,str_repeat('x',1048576))===1048576;if($k==='T-4')$ch->http=429;$m->msg[]=['msg'=>CURLMSG_DONE,'handle'=>$ch,'result'=>$ok&&$k!=='T-2'?CURLE_OK:CURLE_WRITE_ERROR];$active=count($m->pending);return CURLM_OK;}
+function wire_multi_select($m,$wait){return 1;}
+function wire_multi_info_read($m){return array_shift($m->msg) ?: false;}
+function wire_multi_remove_handle($m,$ch){$GLOBALS['removed'][]=$ch->k;return CURLM_OK;}
+function wire_multi_close($m){}
+${base}\n${transport}
+$paths=[];for($i=1;$i<=5;$i++)$paths['T-'.$i]='/order/T-'.$i.'/infos';$res=pv_sv_gets($paths,'offline-only',microtime(true)+30);$past=pv_sv_gets($paths,'offline-only',microtime(true)-1);
+try{pv_sv_gets($paths+['extra'=>'/ignored'],'offline-only',microtime(true)+10);$bounded=false;}catch(LogicException $e){$bounded=true;}
+echo json_encode([$wire,$removed,$closed,$res,pv_sv_wave_issue($res,true),array_column($past,2),$bounded]);`;
+  php.writeFile('/demo/pool.php',script);const r=await php.run({scriptPath:'/demo/pool.php'});assert.equal(r.exitCode,0,r.errors);const [wire,removed,closed,replies,issue,past,bounded]=r.json;
+  const rev=['T-5','T-4','T-3','T-2','T-1'];assert.deepEqual(removed,rev);assert.deepEqual(closed,rev);assert.equal(wire.length,5);assert.equal(issue,'carrier-busy');assert.deepEqual(past,Array(5).fill('tick-end'));assert.equal(bounded,true);
+  for(const [i,c] of wire.entries())assert.deepEqual(c,['https://api.digylog.com/api/v2/seller/order/T-'+(i+1)+'/infos',true,false,7,['Accept: application/json','Referer: https://apiseller.digylog.com','Authorization: Bearer offline-only'],false]);
+  assert.deepEqual(replies,{'T-1':[200,'T-1',''],'T-2':[200,'T-2','transport'],'T-3':[200,'T-3','large'],'T-4':[429,'T-4',''],'T-5':[200,'T-5','']});
+});
+
+test('short CRM lock contention retries the local commit, not the carrier or the measured counters',async t=>{
+  const s=await site(t,[row(1,'T-201'),row(2,'T-202')]);s.history('T-201',[ev('Retournée')]);s.history('T-202',[ev('Livrée')]);s.save();await s.enable();
+  s.php.writeFile('/demo/api.php',s.txt('api.php').replace('function pv_route_lock($s,&$busy=null) {',`function pv_route_lock($s,&$busy=null) {static $n=0;if(basename($s['lock'])==='.crm.lock' && ++$n<3){$busy=true;return false;}`));
+  const p=await s.op('step');assert.deepEqual(p.pace,{target:25,minute:1800000000,checked:2,written:2});assert.equal(p.counts.checked,2);assert.deepEqual(s.counts(),{history:2});assert.deepEqual(s.orders().map(o=>o.livraison),['Retour','Livrée']);
+});
+
+test('v3.6 sealed mid-sweep checkpoint, one-code split hint and read cooldown survive an upgrade without reactivation; timed fallback waves then check the next 25',async t=>{
+  const rows=Array.from({length:130},(_,i)=>row(1000+i,'T-'+(500+i))),s=await site(t,rows);const key='only-this-read-account';s.put('.demo-routing.json',{...s.read('.demo-routing.json'),readKey:key});
+  for(const [i,o] of rows.entries())s.info(o.tracking,{traking:o.tracking,idStatus:i%2?8:6,updatedAt:'2026-11-26'});s.save();const initial=await s.enable({apiToken:key});
+  // Same revision and protected settings as the previous release. The first
+  // yet-to-be-visited parcel already has newer evidence from an earlier sweep.
+  s.php.writeFile('/demo/previous.php',`<?php register_shutdown_function(function(){ $s=pv_sv_store();$c=pv_sv_cfg($s);unset($c['pace']);$c['limit']=1;$c['resume']='T-628';$c['cursor']='T-596';$c['ceiling']='T-629';$c['counts']=array_replace(pv_sv_counts(),['checked'=>97,'delivered'=>1,'returned'=>1,'other'=>15,'same'=>80]);$c['seen']['T-597']=['other',1900000000];$c['next']=1800000045;pv_sv_save($s,$c); });require __DIR__.'/api.php';`);
+  await s.php.run({scriptPath:'/demo/previous.php',relativeUri:url,method:'POST',headers:H,body:Buffer.from(JSON.stringify({action:'digylog_suivie',op:'view',adminId:9001}))});
+  const protectedCfg=s.txt(cfg);let p=await s.op('view');assert.equal(s.txt(cfg),protectedCfg);assert.equal(p.counts.checked,97);assert.equal(p.enabled,true);assert.equal(p.pace.checked,0);
+  const calls=s.counts();p=await cron(s);assert.deepEqual(s.counts(),calls);assert.equal(p.counts.checked,97);
+  // Deterministic latency, not a live SLA: 2 seconds for a bulk reply and
+  // 3 seconds for a five-wide fallback wave. The real scheduler's deadlines
+  // and minute accounting see this elapsed time, not a zero-duration mock.
+  const api=s.txt('api.php'),a=api.indexOf('function pv_sv_get('),b=api.indexOf('function pv_view_token()',a);
+  const timed=api.slice(a,b).replaceAll('microtime(true)','((float)pv_sv_test_clock())')
+    .replace('function pv_sv_histories($codes,$token,$until=null) {',"function pv_sv_histories($codes,$token,$until=null) { file_put_contents(__DIR__.'/.clock',pv_sv_test_clock()+2);")
+    .replace('function pv_sv_gets($paths,$token,$until) {',"function pv_sv_gets($paths,$token,$until) { if($paths)file_put_contents(__DIR__.'/.clock',pv_sv_test_clock()+3);");
+  s.php.writeFile('/demo/api.php',api.slice(0,a)+timed+api.slice(b));s.advance(60);p=await cron(s);
+  assert.equal(p.lastAt,1800000085);assert.equal(p.revision,initial.revision);assert.equal(p.counts.checked,122);assert.equal(p.pace.checked,25);assert.equal(p.pace.written,24);assert.equal(p.counts.unverified,1);
+  assert.deepEqual(s.orders().map(o=>o.livraison),rows.map((o,i)=>i>97&&i<122?(i%2?'Retour':'Livrée'):'Expédier vers'));assert.equal(s.php.fileExists('/demo/.demo-attempts.json'),false);
 });

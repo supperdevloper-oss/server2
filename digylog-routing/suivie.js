@@ -17,6 +17,8 @@ function pvOpenSuivie(){
   function render(j){
     state=j;$('svForm').hidden=false;const a=j.coverage,c=j.counts;
     say($('svState'),!j.enabled?'مزامنة Suivie موقوفة.':j.issue?(j.held?'خاص التدخل: ':'توقف مؤقت: ')+hint(j.issue)+(j.held?'':' غادي نعاودو أوتوماتيكياً.'):'مزامنة Suivie مفعّلة. الفحص كيدوز بالدفعات.',!j.enabled||!j.issue);
+    const pace=j.pace;
+    $('svPace').textContent='الهدف: '+pace.target+' طلبية فالدقيقة. '+(pace.minute?'فدقيقة '+date(pace.minute)+' تفحص '+pace.checked+'، وتبدّل Suivie ديال '+pace.written+'.':'ما تسجّلات حتى دفعة بهاد التحديث دابا.')+(j.cronRecent?' Cron هو اللي كيفحص؛ هاد الصفحة غير كتعرض النتيجة.':'');
     $('svCoverage').textContent='فالـCRM: '+a.published+' طلبية منشورة · '+a.eligible+' عندها Tracking قابل للفحص · '+a.without+' بلا Tracking · '+a.review+' للمراجعة (Tracking أو سطر غير واضح).';
     $('svProgress').textContent='فهاد الدورة: تفحص '+c.checked+' · تبدّل لـLivrée: '+c.delivered+' · تبدّل لـRetour: '+c.returned+' · مسجّل صحيح: '+c.same+' · حالة أخرى: '+c.other+' · بلا تأكيد: '+c.unverified+' · تبدّل السطر أثناء الفحص: '+c.changedRow+'.';
     $('svWhen').textContent=(j.lastAt?'آخر دفعة: '+date(j.lastAt)+'. ':'')+(j.completed?'آخر دورة كاملة: '+date(j.completed)+'.':'ما سالات حتى دورة كاملة من بعد هاد التفعيل.');
@@ -26,15 +28,15 @@ function pvOpenSuivie(){
   }
   async function run(op){
     if(working||gone)return;clearTimeout(timer);
-    if(op==='step' && document.hidden){schedule(10);return;}
+    if((op==='step'||op==='watch') && document.hidden){schedule(10);return;}
     if(['enable','pause'].includes(op)&&!owner.value.trim()){say(msg,'دخل كود المالك فهاد الموقع فقط.',false);owner.focus();schedule();return;}
     working=true;controls();if(op!=='step')msg.hidden=true;
     try{
-      const body={action:'digylog_suivie',op,adminId};
+      const body={action:'digylog_suivie',op:op==='watch'?'view':op,adminId};
       if(op==='enable'||op==='pause')Object.assign(body,{ownerCode:owner.value.trim(),revision:state.revision});
       if(op==='enable')Object.assign(body,{scope:'all-tracked-final-v1',apiToken:key.value.trim()});
       const r=await fetch('api.php?suivie=1',{method:'POST',cache:'no-store',credentials:'same-origin',headers:{'Content-Type':'application/json','X-Sync-Token':SYNC},body:JSON.stringify(body)});
-      const j=await r.json();if(gone)return;if(j.skipped||j.ok&&j.suivieVersion!==1)throw new Error('رفع api.php ديال v3.6 فنفس مجلد هاد الصفحة.');
+      const j=await r.json();if(gone)return;if(j.skipped||j.ok&&(j.suivieVersion!==1||!j.pace?.target))throw new Error('رفع api.php ديال v3.6.1 فنفس مجلد هاد الصفحة، بلا إعادة التفعيل.');
       if(!r.ok||j.ok!==true)throw new Error(hint(j.err));render(j);
       if(op==='enable'||op==='pause'){if(owner.dataset.demo!=='1')owner.value='';key.value='';say(msg,op==='enable'?'تأكّد الاتصال وتفعّلات مزامنة Suivie.':'توقف تحديث Suivie. ما تبدّلاتش إعدادات الإرسال.',true);}
       else if(op==='step')msg.hidden=true;
@@ -42,7 +44,7 @@ function pvOpenSuivie(){
     }catch(e){if(!gone){say(msg,e.message||hint('connection'),false);if(!state){$('svState').textContent='تعذّر تحميل الحالة. حدّث الصفحة.';}schedule(15);}}
     finally{working=false;controls();}
   }
-  function schedule(wait){clearTimeout(timer);if(!gone&&state?.enabled&&!state.held)timer=setTimeout(()=>run('step'),1000*(wait??Math.max(1,Math.min(300,state.retry))));}
+  function schedule(wait){clearTimeout(timer);if(!gone&&state?.enabled&&!state.held)timer=setTimeout(()=>run(state.cronRecent?'watch':'step'),1000*(wait??(state.cronRecent?15:Math.max(state.lastAt?4:1,Math.min(60,state.retry)))));}
   $('svCopy').onclick=async()=>{try{await navigator.clipboard.writeText($('svCommand').value);say(msg,'تنسخ أمر Cron.',true);}catch{$('svCommand').select();say(msg,'الأمر تحدّد. دير Copier.',true);}};
   $('svEnable').onclick=()=>run('enable');$('svPause').onclick=()=>run('pause');$('svRefresh').onclick=()=>run('view');
   window.addEventListener('pagehide',()=>{gone=true;clearTimeout(timer);if(owner.dataset.demo!=='1')owner.value='';key.value='';});

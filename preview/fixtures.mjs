@@ -25,6 +25,10 @@ export function makeFixtures(accounts,showcase=false) {
     ['Meryam','Hafida','somiya','Nadia'].forEach((agent,i)=>Object.assign(rows[28+i],{
       idCmd:'1',agent,statut:'Confirmé',tracking:'',livraison:'',originLead:'Leader',telephone:'0600000000',prix:i===1?250:190,qte:i===1?2:1
     }));
+    // Exactly one 25-parcel Suivie sweep in the shared showcase. Display IDs
+    // are NOT parcel codes. Keep the sender, receipt and phone examples blank.
+    for(const o of rows)if(o.tracking)o.idCmd=`CMD-${o.id}`;
+    for(const o of rows.slice(0,28).filter(o=>!o.tracking).slice(0,7))o.tracking=`COLIS-${o.id}`;
   }
   const demoUsers=desks.map((agent,i)=>({id:9010+i,role:'user',username:'demo-desk-'+(i+1),password:'preview-only',agent}));
   const data={paraveda_users_v1:[...accounts,...demoUsers], paraveda_orders_v5:rows,paraveda_agent_names_v1:agents,
@@ -44,7 +48,7 @@ export function demoCarrier(rows) {
       row.id%3===1 ? ['En cours de livraison','Hub Tanger'] : ['Livrée','Hub Casablanca'];
     const date=n=>new Date(Date.now()-n*864e5).toISOString().slice(0,10);
     routes[`/order/${tracking}/infos`]=[200,{traking:tracking,status,updatedAt:date(0)}];
-    routes[`/historics?trackings=${tracking}`]=[200,{[tracking]:[
+    routes[`/historics?trackings=${tracking}`]=[200,{[tracking]:tracking.startsWith('COLIS-')?[]:[
       {type:'Changement Status','new value':'Reçu',date:date(2),location:'Hub Démo'},
       {type:'Changement Status','new value':'En transit',date:date(1),location:hub},
       {type:'Changement Status','new value':status,date:date(0),location:hub}

@@ -74,7 +74,7 @@ def main():
   return array($r[0], json_encode($r[1]), $r[2] ?? '');
 }
 ''')
-        api = replace_section(api, 'function pv_sv_get($path,$token) {', 'function pv_sv_error(',
+        api = replace_section(api, 'function pv_sv_get($path,$token,$until=null) {', 'function pv_sv_error(',
                               (HERE / 'suivie-transport.php').read_text().removeprefix('<?php\n') + '\n')
         assets = {name:read(name) for name in [
             'manifest.json','pv-icon-180.png','pv-icon-192.png','pv-icon-512.png',
