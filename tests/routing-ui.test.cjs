@@ -272,3 +272,22 @@ test('phone import: one original workbook, only an explicit save fills the real 
   await p.getByRole('link',{name:'الرجوع للـCRM'}).click();await p.locator('td[data-field="tracking"]').getByRole('button',{name:'00007-a',exact:true}).waitFor();
   assert.deepEqual(errors,[]);assert.deepEqual(outside,[]);
 });
+
+test('Suivie on a phone: owner reuses the existing Jeton; the automatic sweep changes the two matching Suivie cells, leaves Tracking and confirmation alone, and shows the CLI job',async t=>{
+  const {createDemo}=await import('../preview/runtime.mjs');const {php,files}=await createDemo();
+  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined});t.after(async()=>{await browser.close();php.exit()});
+  files.set('/app/digylog-admin.html',execFileSync('python3',['-c',"from build_digylog_routing import route_admin; print(route_admin('paraveda-preview-only'))"],{cwd:path.join(__dirname,'../tools')}));
+  const read=n=>JSON.parse(php.readFileAsText('/demo/'+n)),put=(n,v)=>php.writeFile('/demo/'+n,JSON.stringify(v));
+  const d=read('crm_data.json'),base=d[orderKey].d[0];d[orderKey].d=[['A-123','Expédier vers'],['B-456','Livrée'],['C-789','Expédier vers'],['','Retour']].map(([tracking,livraison],i)=>({...base,id:7001+i,idCmd:'1',nom:'Suivie '+i,tracking,livraison,statut:'Confirmé'}));put('crm_data.json',d);
+  const event=status=>[{type:'Changement Status','new value':status,date:'2026-11-29'}];put('.demo-carrier.json',Object.fromEntries(d[orderKey].d.slice(0,3).map((o,i)=>['/historics?trackings='+o.tracking,[200,{[o.tracking]:event(['Livrée','Retournée','Reportée'][i])}]])));
+  const posts=[],errors=[],outside=[],p=await openCrm(browser,php,files,posts,errors,outside,'admin',true);await p.getByRole('link',{name:'Digylog',exact:true}).click();await p.locator('#svLink').click();
+  await p.locator('#svCoverage').getByText(/4 طلبية منشورة · 3/).waitFor();assert.ok(await p.locator('#app').isHidden());assert.ok(await p.locator('#phoneFill').isHidden());assert.ok(await p.locator('#svSchedule').isHidden());
+  assert.equal(await p.locator('#svKey').inputValue(),'');assert.match(await p.locator('#svKeyHint').innerText(),/كاين مفتاح/);await p.locator('#svEnable').click();await p.locator('#svMsg').getByText(/دخل كود المالك/).waitFor();
+  const ops=()=>posts.filter(v=>v.action==='digylog_suivie');assert.deepEqual(ops().map(x=>x.op),['view']);await p.locator('#svOwner').fill('preview-owner-code-only');await p.locator('#svEnable').click();
+  await p.locator('#svProgress').getByText(/تفحص 3 · تبدّل لـLivrée: 1 · تبدّل لـRetour: 1/).waitFor();assert.deepEqual(ops().map(x=>x.op),['view','enable','step']);assert.equal(ops()[1].apiToken,'');
+  assert.equal(await p.locator('#svOwner').inputValue(),'');assert.ok(await p.locator('#svKeyBox').isHidden());assert.match(await p.locator('#svCommand').inputValue(),/^php '\/demo\/api.php' --digylog-suivie '\/demo'$/);assert.match(await p.locator('#svCron').innerText(),/بلا Cron/);assert.equal(await p.evaluate(()=>document.body.scrollWidth>innerWidth+1),false);
+  await p.getByRole('link',{name:'الرجوع للـCRM'}).click();for(const [tr,v] of [['A-123','Livrée'],['B-456','Retour'],['C-789','Expédier vers']]){
+    const r=p.locator('tr[data-fill-idx]').filter({has:p.getByRole('button',{name:tr,exact:true})});await r.waitFor();assert.equal(await r.locator('td[data-field="livraison"] select').inputValue(),v);assert.equal(await r.locator('td[data-field="statut"] select').inputValue(),'Confirmé');
+  }
+  assert.deepEqual(read('crm_data.json')[orderKey].d.map(o=>o.tracking),['A-123','B-456','C-789','']);assert.equal(php.fileExists('/demo/.demo-attempts.json'),false);assert.equal(php.fileExists('/demo/.pv-digylog-config.php'),false);assert.deepEqual(outside,[]);assert.deepEqual(errors,[]);
+});

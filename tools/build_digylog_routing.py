@@ -67,6 +67,23 @@ def route_intakes(api):
     return api
 
 
+def add_suivie(api):
+    """The complete server diff against v3.5: definitions + two early entry points."""
+    if 'function pv_sv_dispatch()' in api:
+        raise ValueError('Suivie is already installed')
+    fragments = '\n'.join((SRC / name).read_text().removeprefix('<?php\n')
+                          for name in ('suivie-carrier.php', 'suivie-sync.php'))
+    marker = 'function pv_view_token() {'
+    api = patch(api, marker, fragments + '\n' + marker)
+    before_migrations = "if (isset($_GET['tracking-fill'])) pv_fill_dispatch();"
+    return patch(api, before_migrations, before_migrations + """
+if (isset($_GET['suivie'])) pv_sv_dispatch();
+// Only the owner's local scheduler, never a URL with a trigger/secret.
+if (PHP_SAPI==='cli' && ($argv[1] ?? '')==='--digylog-suivie') {
+  $_SERVER['DOCUMENT_ROOT']=$argv[2] ?? __DIR__; exit(pv_sv_cron());
+}""")
+
+
 def route_api(api, owner_code):
     if len(owner_code) < 16:
         raise ValueError('A private, high-entropy settings code of at least 16 characters is required')
@@ -144,7 +161,7 @@ def route_api(api, owner_code):
   echo "Digylog jobs processed: ".$n.PHP_EOL; exit(0);
 }
 ''' + entry)
-    return route_intakes(api)
+    return add_suivie(route_intakes(api))
 
 
 def route_admin(sync):
@@ -155,6 +172,8 @@ def route_admin(sync):
     html = patch(html, '/* @tracking-backfill */', (SRC / 'tracking-source.js').read_text() + '\n' + (SRC / 'tracking-backfill.js').read_text())
     html = patch(html, '<!-- @tracking-phone -->', (SRC / 'tracking-phone.html').read_text())
     html = patch(html, '/* @tracking-phone */', (SRC / 'tracking-phone.js').read_text())
+    html = patch(html, '<!-- @suivie -->', (SRC / 'suivie.html').read_text())
+    html = patch(html, '/* @suivie */', (SRC / 'suivie.js').read_text())
     return patch(html, '__PV_SYNC__', sync)
 
 

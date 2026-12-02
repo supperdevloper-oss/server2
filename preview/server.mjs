@@ -8,7 +8,7 @@ const {files,php}=await createDemo({showcase:true});
 const phoneExample=JSON.stringify(JSON.parse(readFileSync(new URL('./phone-example.json',import.meta.url))));
 const mime={'.html':'text/html; charset=utf-8','.js':'application/javascript; charset=utf-8','.json':'application/json',
   '.css':'text/css','.wasm':'application/wasm','.png':'image/png'};
-const actions=new Set(['ping','add_agent','remove_agent','quick_order','returns_list','returns_scan','returns_control','returns_restock','digylog_order_status','digylog_route_settings','digylog_route_work']);
+const actions=new Set(['ping','add_agent','remove_agent','quick_order','returns_list','returns_scan','returns_control','returns_restock','digylog_order_status','digylog_route_settings','digylog_route_work','digylog_suivie']);
 const sendError=(res,status,msg)=>{res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify({ok:false,err:msg}))};
 let inFlight=0;
 const server=createServer(async (req,res)=>{
@@ -28,7 +28,7 @@ const server=createServer(async (req,res)=>{
     inFlight++;
     try {
       // No webhooks, push subscriptions, restores, real carrier calls, etc.
-      for(const k of url.searchParams.keys())if(url.searchParams.getAll(k).length!==1||!['_','t','token','action','export','tracking-fill'].includes(k))return sendError(res,400,'preview-query');
+      for(const k of url.searchParams.keys())if(url.searchParams.getAll(k).length!==1||!['_','t','token','action','export','tracking-fill','suivie'].includes(k))return sendError(res,400,'preview-query');
       if(url.searchParams.has('action')&&url.searchParams.get('action')!=='boutique_names')return sendError(res,400,'preview-action');
       if(url.searchParams.has('export')&&!['adspend','perf','orders','version'].includes(url.searchParams.get('export')))return sendError(res,400,'preview-export');
       let body;
@@ -40,6 +40,7 @@ const server=createServer(async (req,res)=>{
         if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))return sendError(res,400,'bad-body');
         if((parsed.op==='phone-preview'||parsed.op==='phone-apply'||Object.hasOwn(parsed,'phones')) &&
            (parsed.ownerCode!=='preview-owner-code-only'||JSON.stringify(parsed.phones)!==phoneExample))return sendError(res,403,'demo-example-only');
+        if(parsed.action==='digylog_suivie' && (parsed.apiToken||('ownerCode' in parsed && parsed.ownerCode!=='preview-owner-code-only')))return sendError(res,403,'demo-example-only');
         if(parsed.action&&!actions.has(parsed.action))return sendError(res,400,'preview-action');
       } else if(!req.headers['if-none-match']&&!url.searchParams.has('action')&&req.headers.referer) {
         const ref=new URL(req.headers.referer,'http://preview.invalid');if(ref.searchParams.get('slow')==='1')await wait(3500);

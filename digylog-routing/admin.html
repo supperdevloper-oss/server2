@@ -194,7 +194,8 @@
       .fill-scroll { overflow:auto; margin-top:12px; }
       .fill-scroll table { width:100%; border-collapse:collapse; font-size:.9rem; }
       .fill-scroll :is(td, th) { text-align:start; border-bottom:1px solid var(--line); padding:6px; }
-      #phoneLink { display:block; width:fit-content; padding:8px 14px; margin:10px 0; background:var(--forest); color:white; border-radius:9px; text-decoration:none; font-weight:700; }
+      #svSchedule { border-top:1px solid var(--line); margin-top:18px; padding-top:16px; }
+      #svLink, #phoneLink { display:block; width:fit-content; padding:8px 14px; margin:10px 0; background:var(--forest); color:white; border-radius:9px; text-decoration:none; font-weight:700; }
       #phoneCounts { padding:12px; background:#e6f4ec; border-radius:8px; font-weight:650; }
       #phoneResult { margin-top:16px; } #phoneRows td { overflow-wrap:anywhere; }
       #fillLink { color:var(--forest); font-weight:650; }
@@ -219,7 +220,7 @@
   </head>
   <body>
     <header>
-      <b dir="ltr">Paraveda / Digylog v3.5</b>
+      <b dir="ltr">Paraveda / Digylog v3.6</b>
       <a href="index.html">الرجوع للـCRM</a>
     </header>
     <main>
@@ -229,8 +230,10 @@
         <bdi>Digylog → Commandes non envoyées</bdi>
         . ما كيتصايب حتى بون إرسال.
       </p>
+      <a id="svLink" href="?suivie=1">مزامنة Suivie: Livrée وRetour</a>
       <a id="phoneLink" href="?phone=1">عمّر Tracking بالتليفون</a>
       <a id="fillLink" href="?tracking=1">استرجاع Tracking للطلبيات القديمة (بلا إرسال)</a>
+      <!-- @suivie -->
       <!-- @tracking-phone -->
       <!-- @tracking-backfill -->
       <p id="load" class="msg" role="status">كنقرا الإعدادات ديال هاد الهوست…</p>
@@ -490,6 +493,7 @@
           clearTimeout(pumpTimer);
           if (j.enabled && j.counts.queued && !['http-401','http-403','key-changed','private-dir'].includes(j.hold)) pumpTimer = setTimeout(pump, j.hold ? 30000 : 950);
         }
+        /* @suivie */
         /* @tracking-phone */
         /* @tracking-backfill */
         function reviewGate(g) {
@@ -622,8 +626,9 @@
           say($('load'), errors['admin-required'], false);
           return;
         }
-        if (new URLSearchParams(location.search).has('phone')) { pvOpenPhoneFill(); return; }
-        if (new URLSearchParams(location.search).has('tracking')) { pvOpenTrackingFill(); return; }
+        if (new URLSearchParams(location.search).has('suivie')) { pvOpenSuivie(); return; }
+        if (new URLSearchParams(location.search).has('phone')) { $('svLink').hidden=true; pvOpenPhoneFill(); return; }
+        if (new URLSearchParams(location.search).has('tracking')) { $('svLink').hidden=true; pvOpenTrackingFill(); return; }
         call('get')
           .then(render)
           .catch((e) => say($('load'), e.message, false));

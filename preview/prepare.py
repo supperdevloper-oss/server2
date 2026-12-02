@@ -74,6 +74,8 @@ def main():
   return array($r[0], json_encode($r[1]), $r[2] ?? '');
 }
 ''')
+        api = replace_section(api, 'function pv_sv_get($path,$token) {', 'function pv_sv_error(',
+                              (HERE / 'suivie-transport.php').read_text().removeprefix('<?php\n') + '\n')
         assets = {name:read(name) for name in [
             'manifest.json','pv-icon-180.png','pv-icon-192.png','pv-icon-512.png',
             'pv-dark-pages.css','pv-dark-pages-sync.js','zxing-cpp-reader.min.js','zxing_reader.wasm'
@@ -94,6 +96,14 @@ def main():
                               "demoSource=" + demo_phones + ";owner.value='preview-owner-code-only';scan.textContent='فحص المثال التجريبي';")
         admin = replace_exact(admin, 'id="phoneOwner" type="password"', 'id="phoneOwner" readonly type="password"')
         admin = replace_exact(admin, 'id="phoneFile" type="file"', 'id="phoneFile" disabled type="file"')
+        admin = replace_exact(admin, '/* @suivie-demo */',
+                              "owner.dataset.demo=key.dataset.demo='1';owner.value='preview-owner-code-only';controls();")
+        admin = replace_exact(admin, 'id="svOwner" type="password"','id="svOwner" readonly type="password"')
+        admin = replace_exact(admin, 'id="svKey" type="password"','id="svKey" disabled type="password"')
+        # Its /demo filesystem is not the user's hosting path. Never give them
+        # a plausible-looking cron command to copy out of the shared demo.
+        admin = replace_exact(admin, "$('svCommand').value=j.command;",
+                              "$('svCopy').hidden=true;$('svCommand').value='معاينة فقط · نسخ أمر Cron من موقعك الحقيقي';")
         assets['digylog-admin.html'] = admin.encode()
         assets['pv-cache-guard.js'] = js('pv-cache-guard.js').encode()
         assets['index.html'] = preview_index(read('index.html').decode()).encode()

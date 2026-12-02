@@ -5,22 +5,16 @@ or include the full build, grid, customer data, credentials or owner file.
 """
 import argparse
 import hashlib
-import os
 import re
-import tempfile
 from pathlib import Path
 from zipfile import ZipFile
 
 import pyzipper
 from build_digylog_routing import ROOT, route_admin
 from build_tracking_converter import phone_worker
+from protected_overlay import protected_overlay, require
 
 FILES = ['api.php', 'digylog-admin.html', 'digylog-phone-reader.js']
-
-
-def require(condition):
-    if not condition:
-        raise ValueError('Release verification failed; no output published')
 
 
 def package(build, previous, owner, output):
@@ -42,28 +36,7 @@ def package(build, previous, owner, output):
     require(sync and hashlib.sha256(key).hexdigest().encode() in api and b'function pv_phone_plan(' in api)
     require(data[FILES[1]] == route_admin(sync[1].decode('ascii')).encode() and data[FILES[2]] == phone_worker().encode())
     require(not any(s in v for v in data.values() for s in (key, b'preview-owner-code-only', b'__PV_SYNC__', b'__PV_SEAL_KEY__')))
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=output.parent, delete=False) as f:
-        tmp = Path(f.name)
-    try:
-        with pyzipper.AESZipFile(tmp, 'w', compression=pyzipper.ZIP_DEFLATED, compresslevel=9, encryption=pyzipper.WZ_AES) as z:
-            z.setpassword(key)
-            z.setencryption(pyzipper.WZ_AES, nbits=256)
-            for n in FILES:
-                z.writestr(n, data[n])
-        with pyzipper.AESZipFile(tmp) as z:
-            require(z.namelist() == FILES and all(i.wz_aes_strength == 3 and i.flag_bits & 1 for i in z.infolist()))
-            require(all(z.read(n, pwd=key) == data[n] for n in FILES))
-            for n in FILES:
-                try:
-                    z.read(n, pwd=b'not-the-owner-code')
-                except RuntimeError:
-                    continue
-                raise ValueError('A member was not protected')
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, output)
-    finally:
-        tmp.unlink(missing_ok=True)
+    protected_overlay(output, data, key)
     print(f'{output.name}: AES-256, 3 verified code files only; SHA256 {hashlib.sha256(output.read_bytes()).hexdigest()}')
 
 

@@ -1,5 +1,5 @@
 {
   "name":"paraveda-isolated-php-preview", "private":true, "type":"module",
-  "scripts":{"start":"node server.mjs", "test":"node --test runtime.test.mjs routing.test.mjs"},
+  "scripts":{"start":"node server.mjs", "test":"node --test runtime.test.mjs routing.test.mjs suivie.test.mjs"},
   "dependencies":{"@php-wasm/node-8-3":"3.0.45","@php-wasm/universal":"3.0.45"}
 }
