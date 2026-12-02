@@ -41,11 +41,11 @@ export function makeFixtures(accounts,showcase=false) {
 
 // Transport fixtures only: the demo still goes through the real PHP auth,
 // order lookup, history parser and projection. No network or carrier account.
-export function demoCarrier(rows) {
+export function demoCarrier(rows,showcase=false) {
   const routes={};
   for(const row of rows.filter(o=>o.tracking)) {
     const tracking=row.tracking, [status,hub]=row.id%3===0 ? ['Retournée','Hub Rabat'] :
-      row.id%3===1 ? ['En cours de livraison','Hub Tanger'] : ['Livrée','Hub Casablanca'];
+      row.id%3===1 ? ['En cours de livraison','Hub Tanger'] : [showcase?'Livrée *':'Livrée','Hub Casablanca'];
     const date=n=>new Date(Date.now()-n*864e5).toISOString().slice(0,10);
     routes[`/order/${tracking}/infos`]=[200,{traking:tracking,status,updatedAt:date(0)}];
     routes[`/historics?trackings=${tracking}`]=[200,{[tracking]:tracking.startsWith('COLIS-')?[]:[

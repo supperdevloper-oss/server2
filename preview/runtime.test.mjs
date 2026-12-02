@@ -57,12 +57,13 @@ test('Digylog exact-order reads: carrier history, partial failures, and no mutat
   rows.push({...one,id:9999});write('crm_data.json',data);assert.equal((await run(body)).json.err,'ambiguous-tracking');
 });
 
-test('shared Suivie preview starts paused with 25 actual eligible parcels, including seven exact-info fallbacks; no real account or extra sender attempts', async t=>{
+test('shared Suivie preview starts paused with 25 actual eligible parcels, including seven missing histories and seven nonfinal cross-checks; no real account or extra sender attempts', async t=>{
   const {php}=await createDemo({showcase:true});t.after(()=>php.exit());
   const read=n=>php.readFileAsText('/demo/'+n),attempts=read('.demo-attempts.json');
   const op=async(name,x={})=>(await php.run({scriptPath:'/demo/api.php',relativeUri:'/api.php?suivie=1',method:'POST',headers:{'Content-Type':'application/json','X-Sync-Token':'paraveda-preview-only','Sec-Fetch-Site':'same-origin'},body:Buffer.from(JSON.stringify({action:'digylog_suivie',op:name,adminId:9001,...x}))})).json;
   let p=await op('view');assert.equal(p.enabled,false);assert.deepEqual(p.coverage,{published:36,eligible:25,without:11,review:0});
   await op('enable',{revision:p.revision,scope:'all-tracked-final-v1',ownerCode:'preview-owner-code-only'});
+  assert.ok(Object.values(JSON.parse(read('.demo-carrier.json'))).some(([,payload])=>payload.status==='Livrée *'));
   for(let i=0;i<5;i++)p=await op('step');
-  assert.equal(p.counts.checked,25);assert.ok(p.completed);assert.ok(p.counts.delivered && p.counts.returned && p.counts.other);assert.deepEqual(JSON.parse(read('.demo-suivie-calls.json')),{history:6,info:7});assert.equal(read('.demo-attempts.json'),attempts);
+  assert.equal(p.counts.checked,25);assert.ok(p.completed);assert.ok(p.counts.delivered && p.counts.returned && p.counts.other);assert.deepEqual(JSON.parse(read('.demo-suivie-calls.json')),{history:6,info:14});assert.equal(read('.demo-attempts.json'),attempts);
 });

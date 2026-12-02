@@ -33,7 +33,7 @@ test('Suivie reads all periods/statuses by unique saved tracking: writes exactly
   s.history('B-02',[ev('Retournée'),ev('Livrée','2026-03-01')]);s.history('C-03',[ev('Livré')]);s.history('0044',[ev('Livrée','2026-10-01'),ev('Retour en cours','2026-11-01')]);s.history('E-05',[ev(6)]);s.history('F-06',[ev('Annulée')]);s.history('G-07',[ev('Refusée')]);s.history('H-08',[ev('Non livrée')]);
   s.history('I-09',[ev(8)]);s.history('J-10',[ev('Retournée','25/11/2026',{'old value':'Livrée'}),ev('Livrée','25/11/2026',{'old value':'En cours de livraison'})]);s.save();
   const before=s.read('crm_data.json'),legacy=s.txt('digylog_cfg.json');const v=await s.op('view');assert.equal(v.enabled,false);assert.deepEqual(v.coverage,{published:16,eligible:10,without:1,review:5});assert.deepEqual(s.counts(),{});
-  await s.enable();assert.deepEqual(s.read('crm_data.json'),before);const partial=await s.op('step');assert.equal(partial.counts.checked,5);assert.equal(partial.completed,0);const result=await s.op('step');assert.ok(result.completed);assert.deepEqual(result.counts,{checked:10,delivered:2,returned:3,same:1,other:4,unverified:0,changedRow:0});assert.equal(s.counts().info,undefined);
+  await s.enable();assert.deepEqual(s.read('crm_data.json'),before);const partial=await s.op('step');assert.equal(partial.counts.checked,5);assert.equal(partial.completed,0);const result=await s.op('step');assert.ok(result.completed);assert.deepEqual(result.counts,{checked:10,delivered:2,returned:3,same:1,other:4,unverified:0,changedRow:0});assert.equal(s.counts().info,4);
   const changed=s.read('crm_data.json'),expect=new Map([[0,'Livrée'],[1,'Retour'],[2,'Livrée'],[8,'Retour'],[9,'Retour']]);
   rows.forEach((o,i)=>{const n=changed[K].d[i];if(expect.has(i)){const stamp=n._f.livraison;assert.ok(stamp>o._f.livraison);assert.deepEqual(n,{...o,livraison:expect.get(i),_u:stamp,_f:{...o._f,livraison:stamp}})}else assert.deepEqual(n,o)});
   assert.deepEqual({...changed,[K]:before[K]},before);const n=s.counts().history;assert.equal((await s.op('step')).counts.checked,10);assert.equal(s.counts().history,n);
@@ -60,7 +60,7 @@ test('Suivie never uses an older terminal event, unordered conflicting ties, a w
   s.history('A-01',[ev('Livrée','2026-11-25'),ev('En transit','2026-11-25')]);s.info('A-01',{order:{traking:'WRONG',status:'Livrée'}});
   s.history('B-02',[ev('Retournée','2026-11-25',{idStatus:6})]);s.info('B-02',{data:{order:{tracking:'b-02',status:{name:'Retournée',id:8},updatedAt:'2026-11-26'}}});
   s.history('C-03',[ev('Non livrée')]);s.history('D-04',[ev('Livrée','2026-11-20')]);s.save();await s.enable();
-  let p=await s.op('step');assert.equal(p.counts.unverified,1);assert.ok(p.completed);assert.equal(p.counts.checked,4);assert.equal(p.counts.returned,1);assert.equal(p.counts.other,1);assert.equal(s.counts().info,2);
+  let p=await s.op('step');assert.equal(p.counts.unverified,1);assert.ok(p.completed);assert.equal(p.counts.checked,4);assert.equal(p.counts.returned,1);assert.equal(p.counts.other,1);assert.equal(s.counts().info,3);
   assert.deepEqual(s.orders().map(o=>o.livraison),['Expédier vers','Retour','Expédier vers','Livrée']);
   // Late, older history and stale infos may not turn the returned parcel back into delivered.
   s.history('A-01',[ev('Reportée')]);s.history('B-02',[ev('Livrée','2026-11-01')]);s.info('B-02',{tracking:'B-02',status:'Livrée',updatedAt:'2026-11-20'});s.history('D-04',[ev('Retournée','2026-11-26')]);s.save();s.advance();p=await s.op('step');assert.equal(p.counts.unverified,1);assert.deepEqual(s.orders().map(o=>o.livraison),['Expédier vers','Retour','Expédier vers','Retour']);
@@ -240,9 +240,79 @@ test('v3.6 sealed mid-sweep checkpoint, one-code split hint and read cooldown su
   // and minute accounting see this elapsed time, not a zero-duration mock.
   const api=s.txt('api.php'),a=api.indexOf('function pv_sv_get('),b=api.indexOf('function pv_view_token()',a);
   const timed=api.slice(a,b).replaceAll('microtime(true)','((float)pv_sv_test_clock())')
-    .replace('function pv_sv_histories($codes,$token,$until=null) {',"function pv_sv_histories($codes,$token,$until=null) { file_put_contents(__DIR__.'/.clock',pv_sv_test_clock()+2);")
+    .replace('function pv_sv_histories($codes,$token,$until=null,$lookup=null) {',"function pv_sv_histories($codes,$token,$until=null,$lookup=null) { file_put_contents(__DIR__.'/.clock',pv_sv_test_clock()+2);")
     .replace('function pv_sv_gets($paths,$token,$until) {',"function pv_sv_gets($paths,$token,$until) { if($paths)file_put_contents(__DIR__.'/.clock',pv_sv_test_clock()+3);");
   s.php.writeFile('/demo/api.php',api.slice(0,a)+timed+api.slice(b));s.advance(60);p=await cron(s);
   assert.equal(p.lastAt,1800000085);assert.equal(p.revision,initial.revision);assert.equal(p.counts.checked,122);assert.equal(p.pace.checked,25);assert.equal(p.pace.written,24);assert.equal(p.counts.unverified,1);
   assert.deepEqual(s.orders().map(o=>o.livraison),rows.map((o,i)=>i>97&&i<122?(i%2?'Retour':'Livrée'):'Expédier vers'));assert.equal(s.php.fileExists('/demo/.demo-attempts.json'),false);
+});
+
+test('delivered-star backlog: older CRM orders, dated transitions, newer exact current status and seller-specific IDs reach Suivie at 25/min without changing Tracking or Statut',async t=>{
+  const rows=Array.from({length:25},(_,i)=>row(101+i,'STAR-'+(100+i),{statut:'Confirmé',dateCreation:'2024-09-10'})),s=await site(t,rows);
+  s.routes['/statuses']=[200,{data:[{id:147,name:'Livrée *'},{id:45,name:'Reportée'}]}];
+  for(const [i,{tracking:tr}] of rows.entries()){
+    const past=ev('Reportée','2024-09-11'),at='2024-09-18';
+    switch(i%5){
+      case 0:s.history(tr,[ev('Livrée *',at,{'old value':'Reportée'}),past]);break;
+      case 1:s.history(tr,[past]);s.info(tr,{traking:tr,status:'Livrée\u00a0*',motif:'Reportée',updatedAt:at});break;
+      case 2:s.history(tr,[ev(147,at)]);break; // the directory belongs to this seller, not a dashboard filter number
+      case 3:s.info(tr,{order:{tracking:tr,status:{name:'LIVRÉE\u202f*',id:147},updatedAt:at}});break;
+      case 4:s.history(tr,[ev('Retournée','2024-09-19'),ev('Livrée *',at)]);break;
+    }
+  }
+  s.save();await s.enable();const base=s.read('crm_data.json'),p=await cron(s);
+  assert.deepEqual(p.counts,{checked:25,delivered:20,returned:5,same:0,other:0,unverified:0,changedRow:0});
+  assert.equal(p.pace.written,25);const d=s.read('crm_data.json');assert.deepEqual({...d,[K]:base[K]},base);
+  for(const [i,o] of d[K].d.entries())assert.deepEqual(o,{...rows[i],livraison:i%5===4?'Retour':'Livrée',_u:o._f.livraison,_f:{...rows[i]._f,livraison:o._f.livraison}});
+  assert.deepEqual(s.counts(),{history:6,info:10,statuses:1});assert.equal(s.php.fileExists('/demo/.demo-attempts.json'),false);
+  s.advance(60);const p2=await cron(s);assert.equal(p2.counts.same,25);assert.equal(p2.pace.written,0);assert.deepEqual(s.read('crm_data.json'),d);
+});
+
+test('starred labels & local IDs are exact evidence, not substring matches, UI filter IDs, motifs or obsolete events',async t=>{
+  const ids=Array.from({length:20},(_,i)=>'LABEL-'+(100+i)),rows=ids.map((tr,i)=>row(100+i,tr)),s=await site(t,rows);
+  const old='2026-09-10',now='2026-09-12',today='2026-09-12 15:30:00';
+  s.routes['/statuses']=[200,[{id:45,name:'Reportée'},{id:212,name:'Livrée *'},{id:212,name:'Refusée'},{id:310,name:'Livrée *',label:'Retournée'}]];
+  for(const [i,label] of ['Non livrée *','Livrée **','Livrée partiellement *','Livrée * (à confirmer)','Retour en cours *','Refusée *'].entries())s.history(ids[i],[ev(label,now)]);
+  s.history(ids[6],[ev(45,now)]);s.history(ids[7],[ev(987,now)]);s.history(ids[8],[ev('Livrée *',now,{idStatus:45})]);s.history(ids[9],[ev('Livrée *',now,{idStatus:8})]);
+  s.history(ids[10],[ev(212,now)]);s.history(ids[11],[ev('Livrée *',now,{idStatus:310})]);
+  s.history(ids[12],[ev('Livrée *',old),ev('Reportée',now)]);s.info(ids[12],{tracking:ids[12],status:'Livrée *',updatedAt:old});
+  s.history(ids[13],[ev('Reportée',now)]);s.info(ids[13],{tracking:ids[13],status:'Livrée *',updatedAt:today}); // overlapping date-only history: not strictly newer
+  s.history(ids[14],[ev('Reportée',now)]);s.info(ids[14],{tracking:ids[14],status:'Livrée *'}); // undated conflict
+  s.history(ids[15],[ev('Reportée',old)]);s.info(ids[15],{tracking:'NOT-THIS-PARCEL',status:'Livrée *',updatedAt:now});
+  s.history(ids[16],[ev('Reportée',now,{motif:'Livrée *'}),ev('Livrée *',today,{type:'Changement adresse'})]);
+  s.history(ids[17],[ev('Livrée *',now,{tracking:'NOT-THIS-PARCEL'})]);s.info(ids[17],{status:'Livrée *'}); // no echo
+  s.history(ids[18],[ev('Livrée*',now)]);s.history(ids[19],[ev('Livre\u0301e *',now,{idStatus:987})]); // valid name on this event does NOT make 987 a universal delivery ID
+  s.save();await s.enable();const p=await cron(s);assert.equal(p.counts.checked,20);assert.equal(p.counts.delivered,2);assert.equal(p.counts.returned,0);assert.equal(p.pace.written,2);
+  assert.deepEqual(s.orders().map(o=>o.livraison),ids.map((_,i)=>i>=18?'Livrée':'Expédier vers'));assert.equal(s.counts().statuses,1);
+});
+
+test('dictionary lookups are optional, bounded and credential scoped: rate limit does not move cursor, rejected or malformed mappings cannot authorize a terminal write',async t=>{
+  const ids=['DIR-01','DIR-02'],s=await site(t,ids.map((tr,i)=>row(71+i,tr)));
+  s.history(ids[0],[ev(145)]);s.history(ids[1],[ev('Livrée *')]);s.routes['/statuses']=[429,{message:'test'}];s.save();await s.enable();
+  const before=s.txt('crm_data.json');let p=await cron(s,1);assert.equal(p.issue,'carrier-busy');assert.equal(p.counts.checked,0);assert.ok(p.retry>=60);assert.equal(s.txt('crm_data.json'),before);
+  s.advance(60);s.routes['/statuses']=[200,{data:[{id:145,name:'Livrée *'}],success:false}];s.save();p=await cron(s);assert.equal(p.counts.unverified,1);assert.equal(p.counts.delivered,1);assert.equal(s.orders()[0].livraison,'Expédier vers');
+  s.advance(60);s.routes['/statuses']=[403,{}];s.save();p=await cron(s);assert.equal(p.pace.written,0);assert.equal(p.counts.same,1);assert.equal(p.counts.unverified,1);
+  s.advance(60);s.routes['/statuses']=[200,[{id:145,name:'Livrée *'}]];s.save();p=await cron(s);assert.equal(p.counts.delivered,1);assert.equal(s.orders()[0].livraison,'Livrée');
+  s.advance(60);s.routes['/statuses']=[401,{}];s.save();p=await cron(s,1);assert.ok(p.held);assert.equal(p.issue,'carrier-auth');
+});
+
+test('in-place reclassification of a v3.6.1 other watermark needs the very same signed carrier edge or an exact current confirmation; newer return and ambiguous ties stay guarded',async t=>{
+  const ids=['EDGE-01','EDGE-02','EDGE-03','EDGE-04','EDGE-05'],s=await site(t,ids.map((tr,i)=>row(71+i,tr,{livraison:i===3?'Retour':'Expédier vers'})));
+  const day='2026-10-10',star=ev('Livrée *',day,{'old value':'Reportée'});for(const id of ids)s.history(id,[star]);s.info(ids[4],{tracking:ids[4],status:'Livrée *',updatedAt:day});s.save();const active=await s.enable();
+  s.php.writeFile('/demo/watermarks.php',`<?php register_shutdown_function(function(){ $s=pv_sv_store();$c=pv_sv_cfg($s);$at=pv_sv_when('${day}'); $sig=hash('sha256',json_encode(['reportee','livree *',$at]));$c['seen']=['EDGE-01'=>['other',$at[0],$sig],'EDGE-02'=>['other',$at[0],str_repeat('a',64)],'EDGE-03'=>['other',$at[0]+86400,$sig],'EDGE-04'=>['Retour',$at[0],$sig],'EDGE-05'=>['other',$at[0],'']];pv_sv_save($s,$c); });require __DIR__.'/api.php';`);
+  await s.php.run({scriptPath:'/demo/watermarks.php',relativeUri:url,method:'POST',headers:H,body:Buffer.from(JSON.stringify({action:'digylog_suivie',op:'view',adminId:9001}))});
+  let p=await cron(s);assert.equal(p.revision,active.revision);assert.equal(p.counts.delivered,2);assert.equal(p.counts.unverified,3);assert.deepEqual(s.orders().map(o=>o.livraison),['Livrée','Expédier vers','Expédier vers','Retour','Livrée']);
+  s.advance(60);s.history(ids[0],[ev('Retournée',day,{'old value':'Livrée *'}),star]);s.save();p=await cron(s);assert.equal(p.counts.returned,1);assert.equal(s.orders()[0].livraison,'Retour');
+  s.advance(60);s.history(ids[0],[star]);s.save();p=await cron(s);assert.equal(p.pace.written,0);assert.equal(s.orders()[0].livraison,'Retour');
+});
+
+test('a newer nonfinal current status prevents a later replay of an older delivery; obsolete custom IDs never trigger directory reads',async t=>{
+  const tr='TIME-01',s=await site(t,[row(51,tr)]);s.history(tr,[ev(777,'2024-09-01'),ev('Reportée','2024-09-02')]);s.info(tr,{tracking:tr,status:'Refusée',updatedAt:'2024-09-05'});s.routes['/statuses']=[429,{}];s.save();await s.enable();
+  let p=await cron(s);assert.equal(p.issue,'');assert.equal(p.counts.other,1);assert.equal(s.counts().statuses,undefined);
+  s.advance(60);s.history(tr,[ev('Livrée *','2024-09-03')]);s.info(tr,{hub_id:1});s.save();p=await cron(s);assert.equal(p.counts.unverified,1);assert.equal(p.pace.written,0);assert.equal(s.orders()[0].livraison,'Expédier vers');
+});
+
+test('one PHP lifetime never applies one seller status directory to a different credential',async t=>{
+  const {php}=await createDemo();t.after(()=>php.exit());php.writeFile('/demo/dictionaries.php',`<?php register_shutdown_function(function(){ $out=[];foreach(['A'=>'Livrée *','B'=>'Refusée'] as $k=>$name){file_put_contents(__DIR__.'/.demo-routing.json',json_encode(['readKey'=>$k]));file_put_contents(__DIR__.'/.demo-carrier.json',json_encode(['/statuses'=>[200,[['id'=>119,'name'=>$name]]]]));for($i=0;$i<2;$i++) $out[]=pv_sv_directory($k,microtime(true)+15)[1][119];}file_put_contents(__DIR__.'/result.json',json_encode($out));});require __DIR__.'/api.php';`);
+  await php.run({scriptPath:'/demo/dictionaries.php',relativeUri:'/api.php',method:'GET',headers:H});assert.deepEqual(JSON.parse(php.readFileAsText('/demo/result.json')),['Livrée','Livrée','other','other']);assert.deepEqual(JSON.parse(php.readFileAsText('/demo/.demo-suivie-calls.json')),{statuses:2});
 });

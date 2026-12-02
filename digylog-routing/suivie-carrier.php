@@ -91,32 +91,79 @@ function pv_sv_json($raw) {
 function pv_sv_fold($v) {
   return strtolower(trim(strtr($v,['É'=>'e','é'=>'e','È'=>'e','è'=>'e','’'=>"'"])));
 }
-// No prefix or fuzzy matches: e.g. Refusée, Annulée, Retour en cours and
-// Non livrée are NOT terminal evidence. An ID cannot override a contrary label.
+// Business enum, never a substring search. The seller's delivered badge can
+// have ONE literal trailing star, separated by French typographic whitespace.
+// Do not strip qualifiers: "Non livrée *", partial deliveries and pending
+// returns are not terminal. Keep pv_sv_fold unchanged for old edge signatures.
+function pv_sv_label($v) {
+  $v=trim(str_replace(["\u{00a0}","\u{202f}"],' ',pv_sv_fold($v)));
+  $v=str_replace("e\u{0301}",'e',$v);
+  if (in_array($v,['livre','livree','delivered'],true) || preg_match('/^livree[ \t]*\*$/D',$v)) return 'Livrée';
+  if (in_array($v,['retour','retor','retourne','retournee','returned'],true)) return 'Retour';
+  return 'other';
+}
+function pv_sv_id($v) {
+  return (is_string($v) || is_int($v)) && preg_match('/^(?:0|[1-9][0-9]{0,8})$/D',(string)$v);
+}
+// Never assign a dashboard filter or an undocumented number to a terminal
+// enum. Only the same Bearer's GET /statuses can resolve a custom ID. Fetch
+// lazily, at most once per PHP request/CLI run per credential. No stored token
+// or directory cache, no extra read for the ordinary labelled history path.
+function pv_sv_directory($token,$until) {
+  static $account=null,$result=null;
+  $key=hash('sha256',$token); if ($account===$key) return $result;
+  $account=$key; $result=['',null]; // null = unusable directory, not a verified empty mapping
+  $r=pv_sv_get('/statuses',$token,$until); $err=pv_sv_error($r);
+  if ($err!=='') {
+    // Optional directory denied/unavailable: custom numbers remain unknown.
+    // Never spend the batch or start another request after a rate limit/401.
+    if ($r[0]!==403 && in_array($err,['carrier-auth','carrier-busy','tick-end','host-no-curl'],true)) $result[0]=$err;
+    return $result;
+  }
+  $j=pv_sv_json($r[1]); if (!$j || count($j)>512) return $result;
+  $map=[]; $idx=0;
+  foreach ($j as $i=>$o) {
+    if ($i!==$idx++ || !is_array($o) || !pv_sv_id($id=$o['id'] ?? null)) return $result;
+    $name=$o['name'] ?? null;
+    if (isset($map[$id]) || pv_route_denial($o)!=='' || !is_string($name) || trim($name)==='' || strlen($name)>160) $map[$id]='?';
+    else {
+      $v=pv_sv_label($name);
+      $map[$id]=!array_key_exists('label',$o) || (is_string($o['label']) && pv_sv_label($o['label'])===$v)?$v:'?';
+    }
+  }
+  return $result=['',$map];
+}
+function pv_sv_value($v,$idField,$lookup) {
+  if (!is_string($v) && !is_int($v)) return '?';
+  $val=trim((string)$v); if ($val==='' || ($idField && !pv_sv_id($v))) return '?';
+  if (!preg_match('/^[0-9]+$/D',$val)) return pv_sv_label($val);
+  if (!pv_sv_id($val)) return '?';
+  if ($val==='6') return 'Livrée'; if ($val==='8') return 'Retour';
+  if (strlen($val)===1) return 'other'; // other documented native IDs (0–9)
+  return $lookup ? $lookup($val) : '?';
+}
 function pv_sv_status_fields() { return ['statusName','status_name','statut','status','idStatus','statusId','status_id','id_status']; }
-function pv_sv_status($r,$event=false) {
-  $states=[];
-  $take=function($v)use(&$states){
-    if (!is_string($v) && !is_int($v) || trim((string)$v)==='') { $states['?']=1; return; }
-    $v=pv_sv_fold((string)$v);
-    if (in_array($v,['livre','livree','delivered','6'],true)) $v='Livrée';
-    elseif (in_array($v,['retour','retor','retourne','retournee','returned','8'],true)) $v='Retour';
-    else $v='other';
-    $states[$v]=1;
+function pv_sv_status($r,$event=false,$lookup=null) {
+  $states=[]; $ids=[]; $named=false; $unlisted=false;
+  $take=function($v,$id)use($lookup,&$states,&$ids,&$named,&$unlisted){
+    $state=pv_sv_value($v,$id,$lookup);
+    if ((is_int($v) || is_string($v)) && pv_sv_id(trim((string)$v))) $ids[trim((string)$v)]=true;
+    elseif (!$id && is_string($v) && $state!=='?') $named=true;
+    if ($state===null) $unlisted=true; else $states[$state]=true;
   };
   $keys=pv_sv_status_fields();
   if ($event) $keys=array_merge(['new value','newValue','new_value'],$keys);
   foreach ($keys as $k) if (array_key_exists($k,$r)) {
-    $v=$r[$k];
-    if (in_array($k,['idStatus','statusId','status_id','id_status'],true) && ((!is_int($v) && !is_string($v)) || !preg_match('/^[0-9]+$/D',(string)$v))) return '?';
+    $v=$r[$k]; $id=in_array($k,['idStatus','statusId','status_id','id_status'],true);
     if (is_array($v) && in_array($k,['status','statut'],true)) {
       $fields=array_intersect_key($v,array_flip(['name','label','id'])); if (!$fields) return '?';
-      foreach ($fields as $field=>$v) {
-        if ($field==='id' && ((!is_int($v) && !is_string($v)) || !preg_match('/^[0-9]+$/D',(string)$v))) return '?';
-        $take($v);
-      }
-    } else $take($v);
+      foreach ($fields as $field=>$value) $take($value,$field==='id');
+    } else $take($v,$id);
   }
+  // A valid seller directory can omit a custom numeric ID. In that case an
+  // explicit same-record name is evidence for THIS parcel only, not an ID
+  // mapping. A bad/duplicate mapping is '?' and cannot be ignored this way.
+  if (count($ids)>1 || ($unlisted && !$named)) return '?';
   return count($states)===1?(string)key($states):'?';
 }
 function pv_sv_echo_ok($r,$tr,$required=false) {
@@ -139,8 +186,8 @@ function pv_sv_when($v) {
     $at=$dt->getTimestamp(); return $at<=0?null:[$at,strlen($v)===10?$dt->setTime(23,59,59)->getTimestamp():$at];
   } catch (Throwable $e) { return null; }
 }
-function pv_sv_history($events,$tr) {
-  $max=0; $ends=[]; $edges=[];
+function pv_sv_history($events,$tr,$lookup=null) {
+  $max=0; $dated=[];
   if (!is_array($events) || count($events)>1500) return ['?',0];
   foreach ($events as $i=>$r) {
     if (!is_int($i) || !is_array($r) || !pv_sv_echo_ok($r,$tr)) return ['?',0];
@@ -155,16 +202,19 @@ function pv_sv_history($events,$tr) {
       continue;
     }
     $at=pv_sv_when($r['date'] ?? $r['updatedAt'] ?? $r['createdAt'] ?? null); if (!$at) return ['?',0];
-    $v=pv_sv_status($r,$statusEvent); $max=max($max,$at[0]); $ends[$v]=max($ends[$v] ?? 0,$at[1]);
-    $edges[]=[$at,$v,$r['old value'] ?? $r['oldValue'] ?? null,$r['new value'] ?? $r['newValue'] ?? null];
+    $max=max($max,$at[0]); $dated[$i]=[$at,$statusEvent];
   }
-  $last=array_keys(array_filter($ends,function($end)use($max){return $end>=$max;}));
-  if (!$last) return ['?',0];
-  $top=array_values(array_filter($edges,function($e)use($max){return $e[0][1]>=$max;}));
+  $ends=[]; $top=[];
+  foreach ($dated as $i=>list($at,$statusEvent)) {
+    if ($at[1]<$max) continue; // don't consult the directory for obsolete statuses
+    $r=$events[$i]; $v=pv_sv_status($r,$statusEvent,$lookup); $ends[$v]=max($ends[$v] ?? 0,$at[1]);
+    $top[]=[$at,$v,$r['old value'] ?? $r['oldValue'] ?? null,$r['new value'] ?? $r['newValue'] ?? null];
+  }
+  $last=array_keys($ends); if (!$last) return ['?',0];
   $sig=function($a,$b,$at){return hash('sha256',json_encode([$a,$b,$at]));};
   if (count($last)===1) {
     $e=$top[0]; $edge=count($top)===1 && is_string($e[2]) && is_string($e[3])?$sig(pv_sv_fold($e[2]),pv_sv_fold($e[3]),$e[0]):'';
-    return [$last[0],$max,$edge];
+    return [$last[0],$max,$edge,[],$ends[$last[0]]];
   }
   // Many exports date all transitions on one day identically. When the wire
   // supplies a single connected old→new chain, its endpoint is explicit even
@@ -181,13 +231,13 @@ function pv_sv_history($events,$tr) {
   $node=key($heads); $n=count($to); $trail=[];
   for ($i=0;$i<$n && isset($to[$node]);++$i) { $trail[]=$sig((string)$node,$to[$node],$span); $node=$to[$node]; }
   if ($i!==$n || isset($to[$node])) return ['?',$max];
-  $end=array_pop($trail); return [$from[$node],$max,$end,$trail];
+  $end=array_pop($trail); return [$from[$node],$max,$end,$trail,$span[1]];
 }
-function pv_sv_histories($codes,$token,$until=null) {
+function pv_sv_histories($codes,$token,$until=null,$lookup=null) {
   $r=pv_sv_get('/historics?trackings='.implode(',',array_map('rawurlencode',$codes)),$token,$until);
-  return pv_sv_history_reply($codes,$r);
+  return pv_sv_history_reply($codes,$r,$lookup);
 }
-function pv_sv_history_reply($codes,$r) {
+function pv_sv_history_reply($codes,$r,$lookup=null) {
   if (($err=pv_sv_error($r))!=='') return [$err,[]];
   $j=pv_sv_json($r[1]); if ($j===null) return ['carrier-response',[]];
   if (array_key_exists(0,$j)) return ['carrier-response',[]]; // a list index isn't a numeric parcel code
@@ -196,7 +246,7 @@ function pv_sv_history_reply($codes,$r) {
     $tr=strtoupper((string)$k); if (!isset($wanted[$tr])) continue;
     // A genuinely empty list may be batch truncation. Duplicate normalized
     // keys, wrong echoes and malformed nonempty histories are NOT that case.
-    $out[$tr]=array_key_exists($tr,$out)?['?',0]:($events===[]?null:pv_sv_history($events,$tr));
+    $out[$tr]=array_key_exists($tr,$out)?['?',0]:($events===[]?null:pv_sv_history($events,$tr,$lookup));
   }
   // Unexpected nonempty envelope is not proof that a whole batch is absent.
   if ($j && !$out) {
@@ -205,7 +255,7 @@ function pv_sv_history_reply($codes,$r) {
   }
   return ['', $out];
 }
-function pv_sv_info_reply($tr,$r,$floor,&$missing) {
+function pv_sv_info_reply($tr,$r,$floor,&$missing,$lookup,$after=null) {
   $missing=false; $err=pv_sv_error($r);
   // Not every account exposes current status on /infos. An optional endpoint
   // denial or a missing echo is not evidence that the parcel has no history.
@@ -213,15 +263,22 @@ function pv_sv_info_reply($tr,$r,$floor,&$missing) {
   if ($err!=='') return [$err,null];
   $j=pv_sv_json($r[1]); if ($j===null || !pv_sv_echo_ok($j,$tr)) return ['', ['?',0]];
   $o=$j['order'] ?? $j;
-  if (!is_array($o) || pv_route_denial($o)!=='' || ($o!==$j && pv_sv_status($j)!=='?') || !pv_sv_echo_ok($o,$tr)) return ['', ['?',0]];
+  if (!is_array($o) || pv_route_denial($o)!=='' || ($o!==$j && array_intersect_key($j,array_flip(pv_sv_status_fields()))) || !pv_sv_echo_ok($o,$tr)) return ['', ['?',0]];
   if (!pv_sv_echo_ok($o,$tr,true) || !array_intersect_key($o,array_flip(pv_sv_status_fields()))) { $missing=true; return ['', ['?',0]]; }
-  $v=pv_sv_status($o); $date=$o['updatedAt'] ?? $o['updated_at'] ?? null; $at=pv_sv_when($date);
+  $date=$o['updatedAt'] ?? $o['updated_at'] ?? null; $at=pv_sv_when($date);
   if (($date!==null && !$at) || ($at && $at[0]<$floor)) return ['', ['?',0]];
-  return ['',[$v,$at?max($floor,$at[0]):max($floor,time())]];
+  // An observation time is NOT a later carrier timestamp. Never promote a
+  // conflicting undated/same-day snapshot over a coherent nonfinal history.
+  if ($after!==null && (!$at || $at[0]<=$after)) return ['', ['?',0]];
+  return ['', [pv_sv_status($o,false,$lookup),$at?$at[0]:max($floor,time())]];
 }
 function pv_sv_current_history($r,$prev) {
   $extended=!empty($prev[2]) && in_array($prev[2],$r[3] ?? [],true);
-  return $r[0]!=='?' && ($r[1]>$prev[1] || ($r[1]===$prev[1] && ($r[0]===$prev[0] || $extended)));
+  // v3.6.1 may already have signed this very old→new edge as 'other'
+  // (e.g. Reportée → Livrée *). Reinterpret identical evidence, not an
+  // unrelated event on the same date. Never clear a terminal watermark.
+  $sameEdge=$prev[0]==='other' && !empty($prev[2]) && $prev[2]===($r[2] ?? null);
+  return $r[0]!=='?' && ($r[1]>$prev[1] || ($r[1]===$prev[1] && ($r[0]===$prev[0] || $extended || $sameEdge)));
 }
 // Authentication and rate limits take precedence over an individual timeout
 // even if responses finish out of order. Never launch another wave on a 429.
@@ -236,21 +293,37 @@ function pv_sv_wave_issue($replies,$optional) {
 }
 function pv_sv_resolve($batch,$seen,$token,$until) {
   $codes=array_map('strval',array_keys($batch)); $done=[]; $transient=0;
-  list($err,$history)=pv_sv_histories($codes,$token,$until);
+  $dirIssue=''; $directory=null;
+  $lookup=static function($id)use($token,$until,&$dirIssue,&$directory){
+    if ($directory===null) $directory=pv_sv_directory($token,$until);
+    $dirIssue=$directory[0]; return $directory[1]===null?'?':($directory[1][$id] ?? null);
+  };
+  list($err,$history)=pv_sv_histories($codes,$token,$until,$lookup);
+  if ($dirIssue!=='') return [$dirIssue,[]];
   $absent=['batch-large','carrier-not-found'];
   if ($err!=='' && !in_array($err,$absent,true)) return [$err,[]];
   foreach (array_chunk($codes,pv_sv_width()) as $wave) {
-    $infos=[]; $single=[]; $states=[]; $floor=[];
+    $infos=[]; $single=[]; $states=[]; $floor=[]; $nonfinal=[];
     foreach ($wave as $tr) {
       $r=$history[$tr] ?? ['?',0]; $prev=$seen[$tr] ?? ['',0];
-      if (!pv_sv_current_history($r,$prev)) { $infos[$tr]='/order/'.rawurlencode($tr).'/infos'; $floor[$tr]=max($prev[1],$r[1]); }
+      $current=pv_sv_current_history($r,$prev);
+      // History can still end at Reportée although the seller already has
+      // a newer dated delivery for THIS parcel. Keep the dated nonterminal
+      // history if current infos is absent, contradictory, undated or older.
+      if ($current && $r[0]==='other') $nonfinal[$tr]=$r[4];
+      if (!$current || isset($nonfinal[$tr])) { $infos[$tr]='/order/'.rawurlencode($tr).'/infos'; $floor[$tr]=max($prev[1],$r[1]); }
       $states[$tr]=$r;
     }
     $replies=pv_sv_gets($infos,$token,$until);
     if (($err=pv_sv_wave_issue($replies,true))!=='') return [$err,$transient<count($done)?$done:[]];
     $failed=[];
     foreach ($infos as $tr=>$_) {
-      list($err,$r)=pv_sv_info_reply((string)$tr,$replies[$tr],$floor[$tr],$missing);
+      list($err,$r)=pv_sv_info_reply((string)$tr,$replies[$tr],$floor[$tr],$missing,$lookup,$nonfinal[$tr] ?? null);
+      if ($dirIssue!=='') return [$dirIssue,$done];
+      if (isset($nonfinal[$tr])) {
+        if ($err==='' && $r[0]!=='?') $states[$tr]=$r;
+        continue;
+      }
       if ($err==='carrier-unavailable') { $failed[$tr]=true; $missing=true; $r=['?',0]; }
       elseif ($err!=='') return [$err,$done];
       $states[$tr]=$r;
@@ -263,7 +336,8 @@ function pv_sv_resolve($batch,$seen,$token,$until) {
     $replies=pv_sv_gets($single,$token,$until);
     if (($err=pv_sv_wave_issue($replies,false))!=='') return [$err,$transient<count($done)?$done:[]];
     foreach ($single as $tr=>$_) {
-      list($err,$one)=pv_sv_history_reply([(string)$tr],$replies[$tr]);
+      list($err,$one)=pv_sv_history_reply([(string)$tr],$replies[$tr],$lookup);
+      if ($dirIssue!=='') return [$dirIssue,$done];
       if ($err==='carrier-unavailable') { $failed[$tr]=true; continue; }
       if ($err!=='' && !in_array($err,$absent,true)) return [$err,$done];
       if (isset($one[$tr]) && pv_sv_current_history($one[$tr],$seen[$tr] ?? ['',0])) {

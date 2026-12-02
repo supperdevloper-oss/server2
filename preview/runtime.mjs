@@ -21,7 +21,7 @@ export async function createDemo({restricted=true,showcase=false}={}) {
   const accounts=JSON.parse(readFileSync(here+'accounts.json','utf8'));
   const fixtures=makeFixtures(accounts,showcase);
   php.writeFile('/demo/crm_data.json',JSON.stringify(fixtures));
-  php.writeFile('/demo/.demo-carrier.json',JSON.stringify(demoCarrier(fixtures.paraveda_orders_v5.d)));
+  php.writeFile('/demo/.demo-carrier.json',JSON.stringify(demoCarrier(fixtures.paraveda_orders_v5.d,showcase)));
   php.writeFile('/demo/digylog_cfg.json',JSON.stringify({token:'fixture-not-a-real-key',stores:{[accounts[1].agent]:'Atelier A','Atelier Démo B':'Atelier B'}}));
   php.writeFile('/demo/.demo-routing.json',JSON.stringify({key:'fixture-not-a-real-key',
     '/stores':[200,['Inove-shop-ND','Inove-shop-SM','agent-10','Slim-Bio-HJ','Slim-Bio-MR','Atelier A','Atelier B'].map(name=>({name}))],
