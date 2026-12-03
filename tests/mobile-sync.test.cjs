@@ -47,13 +47,13 @@ before(async () => {
 });
 after(async () => { await browser?.close(); rmSync(temp, {recursive: true, force: true}); });
 
-async function site(test, {rows = [row(1)], desktop = false, seed = {}, quota = false, deviceSeed, fault, onRead, onWrite, storesResponse} = {}) {
+async function site(test, {rows = [row(1)], accounts = [admin,agent], desktop = false, seed = {}, quota = false, deviceSeed, fault, onRead, onWrite, storesResponse} = {}) {
   const context = await browser.newContext({...(desktop ? {viewport:{width:1440,height:900}} : devices['Pixel 5']), serviceWorkers:'block', reducedMotion:'reduce'});
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   const reads = [], writes = [], errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  const db = {[orders]:wrap(rows), [users]:wrap([admin,agent]), paraveda_agent_names_v1:wrap([agent.agent,'Demo B']), paraveda_history_v1:wrap([])};
+  const db = {[orders]:wrap(rows), [users]:wrap(accounts), paraveda_agent_names_v1:wrap([agent.agent,'Demo B']), paraveda_history_v1:wrap([])};
   await page.addInitScript(({seed, quota, orders, users, fault}) => {
     if (!sessionStorage.getItem('seeded')) {
       Object.entries(seed).forEach(([k, v]) => localStorage.setItem(k,typeof v==='string' && v.startsWith('PK1|') ? v : JSON.stringify(v)));
@@ -136,9 +136,22 @@ async function login(page, user) {
   await page.getByRole('button',{name:'دخول',exact:true}).click();
 }
 
+const agentNav = page => page.getByRole('navigation',{name:'صفحات الطلبيات'});
+const turnAgentPage = (page, label='التالي') => agentNav(page).getByRole('button',{name:label,exact:true}).click();
+async function agentRange(page, number, total) {
+  const nav=agentNav(page), pages=Math.ceil(total/50);
+  await nav.getByText(`${number} / ${pages}`,{exact:true}).waitFor();
+  await nav.getByText(`${(number-1)*50+1}–${Math.min(number*50,total)} من ${total} طلبية`,{exact:true}).waitFor();
+  assert.equal(await nav.getByRole('button',{name:'السابق',exact:true}).isDisabled(),number===1);
+  assert.equal(await nav.getByRole('button',{name:'التالي',exact:true}).isDisabled(),number===pages);
+}
+const deskRows = page => page.locator('table tbody tr');
+const deskNames = page => deskRows(page).locator('td:nth-child(5) input');
+const values = locator => locator.evaluateAll(els=>els.map(el=>el.value));
+
 test('cold phone, slow multi-MB GET: no defaults or POSTs; historical agent cards are paged and editable', async t => {
-  const own = Array.from({length:31}, (_,i) => row(i+1));
-  const others = Array.from({length:2400}, (_,i) => row(i+100, {agent:'Demo B', remarques:'x'.repeat(1350)}));
+  const own = Array.from({length:106}, (_,i) => row(i+1));
+  const others = Array.from({length:2400}, (_,i) => row(i+1000, {agent:'Demo B', remarques:'x'.repeat(1350)}));
   let release; const gate = new Promise(r => {release = r;});
   const {page,reads,writes} = await site(t, {rows:[...own,...others,row(5000,{_del:1})], onRead: n => n===1 ? gate : null});
   try {
@@ -151,18 +164,117 @@ test('cold phone, slow multi-MB GET: no defaults or POSTs; historical agent card
     assert.equal(await page.evaluate(k=>localStorage.getItem(k),orders),null);
   } finally { release(); }
   await login(page,agent);
-  await visible(page,'Demo order 31');
-  const names=page.getByPlaceholder('Nom & Prénom');
-  assert.equal(await names.count(),25);
-  await page.getByRole('button',{name:'التالي',exact:true}).click();
-  await visible(page,'Demo order 1');
-  assert.equal(await names.count(),6);
+  const names=page.getByPlaceholder('Nom & Prénom'), seen=[];
+  for(let p=1;p<=3;p++) {
+    if(p>1) await turnAgentPage(page);
+    await agentRange(page,p,106);
+    for(const button of await agentNav(page).getByRole('button').all()) {
+      const box=await button.boundingBox();assert.ok(box && box.x>=0 && box.x+box.width<=page.viewportSize().width);
+    }
+    assert.equal(await names.count(),p===3?6:50); // mounted forms, not merely visible forms
+    const firstNumber=await names.first().evaluate(el=>el.parentElement.firstElementChild.textContent);
+    assert.equal(firstNumber,String((p-1)*50+1));
+    seen.push(...await values(names));
+  }
+  assert.deepEqual(seen,own.map(r=>r.nom).reverse());
+  assert.ok(!writes.some(r=>r.key===orders));
   const sent = page.waitForRequest(r => r.method()==='POST' && r.postDataJSON()?.key===orders);
   await names.last().fill('Edited fixture');
+  await turnAgentPage(page,'السابق'); // the input unmounts before the delayed save
   const delta = (await sent).postDataJSON();
-  assert.equal(delta.d.length,1);
-  assert.equal(delta.d[0].nom,'Edited fixture');
+  assert.deepEqual(delta.d.map(r=>[r.id,r.nom]),[[1,'Edited fixture']]);
+  await turnAgentPage(page); await visible(page,'Edited fixture');
   assert.ok(reads.every(r=>r.authenticated));
+});
+
+test('desktop agent: page the filtered sheet, not the store, totals, duplicates or drafts', async ctx=>{
+  const own=Array.from({length:124},(_,i)=>{
+    const id=i+1;
+    return row(id,{dateCreation:id>=64?day:oldDay,telephone:[62,2].includes(id)?'0600000000':'',
+      _d:[123,2].includes(id)?1:0,livraison:id===74?'Livrée':'',remarques:id<=115?'Batch older':'',tracking:id===2?'OFF-PAGE':''});
+  });
+  const {page,writes}=await site(ctx,{desktop:true,rows:[...own,row(600,{agent:'Demo B',tracking:'OFF-PAGE',_d:1}),row(700,{_del:1})],seed:{pv_page_size:0}});
+  await login(page,agent); const search=page.getByPlaceholder('Rechercher...');
+  await agentRange(page,1,124);
+  assert.deepEqual(await values(deskNames(page)),own.slice(-50).reverse().map(o=>o.nom));
+  await page.getByText(/CMD: 124 ·/).waitFor();
+  await page.getByRole('button',{name:/إرسال للأدمين \(2\)/}).waitFor();
+  await turnAgentPage(page); await agentRange(page,2,124);
+  const first=deskRows(page).first();assert.equal(await first.locator('td').first().textContent(),'51 🔒');
+  assert.equal(await first.getAttribute('class'),'cmd-locked');
+  assert.equal(await deskNames(page).last().inputValue(),'Demo order 25');
+  // Same component and slice when the viewport crosses the table/card breakpoint.
+  await page.setViewportSize({width:390,height:844});
+  const cards=page.getByPlaceholder('Nom & Prénom'); await cards.first().waitFor();
+  assert.equal(await cards.count(),50);assert.equal(await cards.first().inputValue(),'Demo order 74');
+  assert.equal(await deskRows(page).count(),0);
+  await page.setViewportSize({width:1440,height:900});await first.waitFor();
+  await turnAgentPage(page,'الصفحة الأخيرة');await agentRange(page,3,124);
+  assert.equal(await deskRows(page).count(),24);
+  // Still three pages after this search: must reset even when the old index fits.
+  await search.fill('Batch older');await agentRange(page,1,115);assert.equal(await deskNames(page).first().inputValue(),'Demo order 115');
+  await search.fill('OFF-PAGE');await agentRange(page,1,1);assert.deepEqual(await values(deskNames(page)),['Demo order 2']);
+  await search.fill('No such demo');await page.getByText('Aucune commande pour Demo A',{exact:true}).waitFor();
+  assert.equal(await deskRows(page).count(),0);assert.equal(await agentNav(page).count(),0);
+  await search.fill('');await turnAgentPage(page,'الصفحة الأخيرة');
+  const duplicates=page.getByRole('button',{name:/مكررات: 2/});await duplicates.click();await agentRange(page,1,2);
+  assert.deepEqual(await values(deskNames(page)),['Demo order 62','Demo order 2']);
+  await duplicates.click();await agentRange(page,1,124);await turnAgentPage(page);
+  await page.getByRole('button',{name:/Custom/}).click();await page.locator('#pf').fill(oldDay);await page.locator('#pt').fill(oldDay);
+  await page.getByRole('button',{name:'تطبيق',exact:true}).click();await agentRange(page,1,63);
+  assert.equal(await deskNames(page).first().inputValue(),'Demo order 63');
+  await page.getByRole('button',{name:'الكل',exact:true}).click();await agentRange(page,1,124);await turnAgentPage(page);
+  assert.ok(!writes.some(r=>r.key===orders),'page, layout and filter changes never write orders');
+  const posted=()=>page.waitForRequest(r=>r.method()==='POST' && r.postDataJSON()?.key===orders);
+  const edited=posted(); await deskNames(page).last().fill('Edited on page two');await turnAgentPage(page,'السابق');
+  assert.deepEqual((await edited).postDataJSON().d.map(o=>[o.id,o.nom]),[[25,'Edited on page two']]);
+  await turnAgentPage(page);await visible(page,'Edited on page two');
+  // Neither draft is on this page. The explicit send command still publishes both.
+  page.on('dialog',dialog=>dialog.accept()); const published=posted();
+  await page.getByRole('button',{name:/إرسال للأدمين \(2\)/}).click();
+  assert.deepEqual((await published).postDataJSON().d.map(o=>[o.id,Number(o._d)]).sort((a,b)=>a[0]-b[0]),[[2,0],[123,0]]);
+});
+
+test('another agent: a removed last page clamps on sync; regrowth and adding a draft keep all rows reachable', async ctx=>{
+  const other={...agent,id:30,username:'another-agent',agent:'Demo B'};
+  const own=Array.from({length:101},(_,i)=>row(1001+i,{agent:other.agent}));
+  let snapshot;
+  const {page,db,writes}=await site(ctx,{desktop:true,accounts:[admin,agent,other],rows:[row(8),...own],
+    onRead:()=>snapshot && {json:snapshot,headers:{'X-CRM-Date':day}}});
+  await login(page,other);await agentRange(page,1,101);await turnAgentPage(page,'الصفحة الأخيرة');await agentRange(page,3,101);
+  assert.deepEqual(await values(deskNames(page)),['Demo order 1001']);
+  await page.waitForFunction(()=>!window.__pvUnsynced());
+  const stamp=Math.max(Date.now(),db[orders].t)+1000;
+  snapshot={...db,[orders]:{t:stamp,d:db[orders].d.map(o=>o.id===1001?{...o,_del:1,_u:stamp}:o)}};
+  await refresh(page);await agentRange(page,2,100);assert.equal(await deskRows(page).count(),50);
+  // A real second poll follows completion of the first snapshot's local
+  // checkpoint. During that checkpoint the sync guard defers incoming data.
+  await page.waitForFunction(()=>!window.__pvUnsynced());
+  snapshot[orders]={t:stamp+1,d:[...snapshot[orders].d,row(1102,{agent:other.agent,_u:stamp+1})]};
+  await refresh(page);await agentRange(page,2,101);
+  assert.ok(!writes.some(r=>r.key===orders),'navigation and remote tombstones do not enqueue a save');
+  const sent=page.waitForRequest(r=>r.method()==='POST' && r.postDataJSON()?.key===orders);
+  await page.getByTitle('إضافة طلبية جديدة',{exact:true}).click();await agentRange(page,1,102);
+  assert.equal(await deskNames(page).first().inputValue(),'');assert.equal(await deskRows(page).count(),50);
+  const delta=(await sent).postDataJSON().d;assert.equal(delta.length,1);assert.equal(delta[0]._d,1);assert.equal(delta[0].agent,other.agent);
+});
+
+test('admin Work Team opens each agent at 50; main COMONDES keeps its own 200 preference', async ctx=>{
+  const a=Array.from({length:56},(_,i)=>row(i+1));
+  const b=Array.from({length:51},(_,i)=>row(i+101,{agent:'Demo B',livraison:i===0?'Livrée':''}));
+  const {page,writes}=await site(ctx,{desktop:true,rows:[...a,...b],seed:{[session]:admin.id,pv_page_size:200}});
+  const mainNames=page.locator('.pv-cmd-table td[data-field="nom"] input');await mainNames.first().waitFor();assert.equal(await mainNames.count(),107);
+  await page.getByTitle('TEAM',{exact:true}).click();await page.getByRole('button',{name:/Work Team/}).click();
+  for(const [name,group] of [[agent.agent,a],['Demo B',b]]) {
+    await page.getByText(name,{exact:true}).click();await agentRange(page,1,group.length);assert.equal(await deskRows(page).count(),50);
+    await turnAgentPage(page);await agentRange(page,2,group.length);
+    assert.deepEqual(await values(deskNames(page)),group.slice(0,-50).reverse().map(o=>o.nom));
+    assert.equal(await deskRows(page).locator('td[title*="مقفولة"]').count(),0); // admin retains its role
+    await page.getByRole('button',{name:/← 👥 Work Team/}).click();
+  }
+  await page.locator('.pv-main-nav').getByText('COMONDES',{exact:true}).click();await mainNames.first().waitFor();
+  assert.equal(await mainNames.count(),107);assert.equal(await agentNav(page).count(),0);
+  assert.equal(await page.evaluate(()=>localStorage.getItem('pv_page_size')),'200');assert.ok(!writes.some(r=>r.key===orders));
 });
 
 test('saved Today period is honoured; mobile admin can show history without un-hiding cancelled, draft or deleted rows', async t => {

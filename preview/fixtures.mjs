@@ -29,6 +29,10 @@ export function makeFixtures(accounts,showcase=false) {
     // are NOT parcel codes. Keep the sender, receipt and phone examples blank.
     for(const o of rows)if(o.tracking)o.idCmd=`CMD-${o.id}`;
     for(const o of rows.slice(0,28).filter(o=>!o.tracking).slice(0,7))o.tracking=`COLIS-${o.id}`;
+    // Three real agent pages (50 + 50 + 3). Older, unsubmitted fixtures keep
+    // the existing 36 published orders and every carrier example unchanged.
+    for(let i=0;i<75;i++)rows.push({...rows[0],id:2001+i,idCmd:`DRAFT-${i+1}`,nom:`Brouillon Démo ${i+1}`,
+      dateCreation:day(14),dateConfirmation:'',statut:'',livraison:'',tracking:'',telephone:'',_d:1});
   }
   const demoUsers=desks.map((agent,i)=>({id:9010+i,role:'user',username:'demo-desk-'+(i+1),password:'preview-only',agent}));
   const data={paraveda_users_v1:[...accounts,...demoUsers], paraveda_orders_v5:rows,paraveda_agent_names_v1:agents,
