@@ -4,6 +4,7 @@
 // remains accessible. Use the same live accounts, never the bundle's seeds.
 function pvProtectedOrders(sync, problem) {
   const issues={
+    'entry-unavailable':'مساحة الحفظ المستقلة ما متاحاش دابا. ما بدّلناهاش بمساحة خاوية.',
     'db-unavailable':'المتصفح ما عطاش الوصول للنسخة المحلية.', 'db-read':'قراية النسخة المحلية ما كملاتش.',
     'two-queues':'كاينين جوج نسخ مختلفين فيهم تعديلات معلّقة.', 'other-copies':'كاين اختلاف فالنسخ المحلية ما قدرناش نحسموه.',
     'incomplete-queue':'كاين تعديل معلّق ما قدرناش نحدّدو النسخة ديالو.', 'local-read':'ما قدرناش نستعملو تخزين هاد المتصفح.',
@@ -15,8 +16,8 @@ function pvProtectedOrders(sync, problem) {
   const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
   const btn=(label,action)=>{const b=el('button',label);b.type='button';b.onclick=action;return b;};
   const main=el('main');main.id='pv-protected-orders';main.dir='rtl';
-  main.append(el('small','Paraveda CRM · 3.3.1'),el('h1','الطلبيات المحفوظة فالسيرفر'),
-    el('p',issues[code]+' خَلّينا بيانات الجهاز كيف ما هي. هنا تقدر تشوف الطلبيات فقط. للتعديل دابا استعمل متصفح آخر، وما تعاودش تدخل طلبية معلّقة.'),
+  main.append(el('small','Paraveda CRM · 3.7.1'),el('h1','الطلبيات المحفوظة فالسيرفر'),
+    el('p',issues[code]+' خَلّينا بيانات الجهاز كيف ما هي. هنا كتبان غير الطلبيات اللي تأكّدات فالسيرفر. ما تمسحش بيانات الموقع وما تعاودش تدخل طلبية معلّقة. إلا بقات الحماية، عطِي للمسؤول غير كود التشخيص اللي لتحت.'),
     el('small','تشخيص: '+code),btn('عاود فتح CRM العادي',()=>location.reload()));
   const panel=el('section');main.append(panel);document.getElementById('root').replaceChildren(main);
   const clean=x=>String(x??'').trim(), agentKey=x=>clean(x).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ');

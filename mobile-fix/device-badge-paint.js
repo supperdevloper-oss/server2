@@ -19,6 +19,10 @@
     } else {
       text = state === 'saving' ? '⏳ كيتسجل…' : '⏳ كنحمّلو الداتا…'; color = '#92400e';
     }
+    if (window.PVDevice?.entry) {
+      badge.title = 'CRM 3.7.1 · التعديلات الجديدة فمساحة مستقلة. النسخة المحلية القديمة باقية بلا مسح ولا إرسال. ما تعاودش تدخل طلبية معلّقة.';
+      if (state === 'saved' && device === 'ready' && !pending) text += ' · النسخة القديمة معزولة';
+    }
     badge.textContent = text; badge.style.background = color;
     badge.dataset.device = device || 'loading'; badge.dataset.pending = String(pending);
   }

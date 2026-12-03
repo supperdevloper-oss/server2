@@ -2,6 +2,7 @@
   "name": "paraveda-mobile-regression",
   "private": true,
   "scripts": {
+    "test:entry": "node --test --test-name-pattern=v3.7.1 mobile-sync.test.cjs",
     "test": "node --test mobile-sync.test.cjs routing-ui.test.cjs tracking-import.test.cjs"
   },
   "devDependencies": {

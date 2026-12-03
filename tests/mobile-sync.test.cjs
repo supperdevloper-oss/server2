@@ -7,7 +7,10 @@ const {mkdtempSync, rmSync, writeFileSync, readFileSync} = require('node:fs');
 const {pathToFileURL} = require('node:url');
 const {tmpdir} = require('node:os');
 const path = require('node:path');
-const {chromium, devices} = require('playwright-core');
+const {chromium, firefox, webkit, devices} = require('playwright-core');
+const engineName = process.env.PV_ENTRY_BROWSER || 'chromium';
+const engine = {chromium,firefox,webkit}[engineName];
+if (!engine) throw Error('PV_ENTRY_BROWSER must be chromium, firefox or webkit');
 
 const root = path.resolve(__dirname, '..');
 const origin = 'https://new-host.example/crm/';
@@ -20,7 +23,7 @@ const row = (id, fields = {}) => ({id, _u: t, nom: `Demo order ${id}`, dateCreat
 const wrap = d => ({t, d});
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const temp = mkdtempSync(path.join(tmpdir(), 'crm-test-'));
-let browser, html, mobileHtml, badge, push;
+let browser, html, adminHtml, mobileHtml, badge, push;
 const unzip = (zip, ...args) => execFileSync('unzip', ['-p', zip, ...args], {maxBuffer: 5e6});
 
 before(async () => {
@@ -40,15 +43,18 @@ before(async () => {
   execFileSync('python3',[path.join(root,'tools/build_digylog_routing.py'),'--index',installed,'--api',matchedApi,'--output',routing]);
   assert.equal(execFileSync('unzip',['-Z1',routing],{encoding:'utf8'}),'api.php\ndigylog-admin.html\nindex.html\ndigylog-phone-reader.js\n');
   html = unzip(routing, 'index.html');
+  adminHtml = unzip(routing, 'digylog-admin.html');
   badge = unzip(overlay, 'pv-cache-guard.js');
   push = unzip(path.join(root, 'public_html1.zip'), 'public_html/push.js');
   assert.equal(execFileSync('unzip', ['-Z1', overlay], {encoding:'utf8'}), 'index.html\npv-cache-guard.js\n');
-  browser = await chromium.launch({executablePath: process.env.CHROMIUM_PATH || undefined});
+  browser = await engine.launch({executablePath: (engineName==='chromium' ? process.env.CHROMIUM_PATH : process.env.PV_BROWSER_PATH) || undefined});
 });
 after(async () => { await browser?.close(); rmSync(temp, {recursive: true, force: true}); });
 
 async function site(test, {rows = [row(1)], accounts = [admin,agent], desktop = false, seed = {}, quota = false, deviceSeed, fault, onRead, onWrite, storesResponse} = {}) {
-  const context = await browser.newContext({...(desktop ? {viewport:{width:1440,height:900}} : devices['Pixel 5']), serviceWorkers:'block', reducedMotion:'reduce'});
+  const phone = engineName==='webkit' ? devices['iPhone 13'] : engineName==='firefox'
+    ? {viewport:{width:393,height:851}, hasTouch:true} : devices['Pixel 5'];
+  const context = await browser.newContext({...(desktop ? {viewport:{width:1440,height:900}} : phone), serviceWorkers:'block', reducedMotion:'reduce'});
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   const reads = [], writes = [], errors = [];
@@ -67,9 +73,17 @@ async function site(test, {rows = [row(1)], accounts = [admin,agent], desktop = 
         const next=value+'x'.repeat(step);
         try { localStorage.setItem('unrelated-filler',next); value=next; } catch { break; }
       }
+      sessionStorage.setItem('filler-length', String(value.length));
     }
     if (location.pathname==='/crm/' && !sessionStorage.getItem('allowDevice')) {
       if (fault==='unknown') IDBFactory.prototype.databases=undefined;
+      if (fault==='deny-new-db' || fault==='deny-original') {
+        const open=IDBFactory.prototype.open;
+        IDBFactory.prototype.open=function(n,...args){
+          if(n.startsWith(fault==='deny-new-db'?'pv-crm-entry-v1:':'pv-crm-device-v1:'))throw new DOMException('Denied','SecurityError');
+          return open.call(this,n,...args);
+        };
+      }
       if (fault==='hold') IDBObjectStore.prototype.add=function(){this.transaction.abort();};
       if (fault==='open' || fault==='unknown') IDBFactory.prototype.open=()=>{throw new DOMException('Denied','QuotaExceededError')};
       if (fault==='stalled-open') IDBFactory.prototype.open=()=>({});
@@ -98,6 +112,7 @@ async function site(test, {rows = [row(1)], accounts = [admin,agent], desktop = 
     if (!url.href.startsWith(origin)) return route.abort();
     if (url.pathname === '/crm/device-seed') return route.fulfill({body:'<!doctype html>',contentType:'text/html'});
     if (url.pathname === '/crm/') return route.fulfill({body:html,contentType:'text/html; charset=utf-8'});
+    if (url.pathname === '/crm/digylog-admin.html') return route.fulfill({body:adminHtml,contentType:'text/html; charset=utf-8'});
     if (url.pathname.endsWith('/pv-cache-guard.js')) return route.fulfill({body:badge,contentType:'application/javascript'});
     if (url.pathname.endsWith('/push.js')) return route.fulfill({body:push,contentType:'application/javascript'});
     if (url.pathname !== '/crm/api.php') return route.fulfill({status:204,body:''});
@@ -688,7 +703,7 @@ test('v3.3.1: competing queues survive sign-in to protected server view; no POST
   assert.equal(await page.evaluate(()=>window.__pvStorageOK),false);
 });
 
-for(const fault of ['open','read','stalled-open','storage']) test(`v3.3.1: ${fault} with a hidden pre-existing DB (no native sentinel) does not erase work; retry restores exact outbox`,async ctx=>{
+for(const fault of ['read','storage']) test(`v3.3.1: ${fault} with a hidden pre-existing DB (no native sentinel) does not erase work; retry restores exact outbox`,async ctx=>{
   const edit=row(1,{nom:'Recover after retry',_u:t+1,_f:{nom:t+1}}),source=queued(edit), sent=[];
   const {page,writes}=await site(ctx,{fault,seed:{[session]:agent.id},deviceSeed:source,onWrite:(p,db)=>{
     if(p.key===orders){db[orders]={t:t+1,d:[edit]};sent.push(p);return {json:{ok:true,t:t+1}}}
@@ -703,10 +718,7 @@ for(const fault of ['open','read','stalled-open','storage']) test(`v3.3.1: ${fau
 });
 
 for (const [reason, seed, loaded, fault] of [
-  ['incomplete-queue',{pv_pending_keys:[orders]},{[orders]:[row(92)]}], // no shared key to compare
-  ['incomplete-queue',{...queued(row(91)),[orderBox]:deltaFor(row(99))},{[orders]:[row(92)]}], // outbox not for that list
-  ['hold-failed',{[orders]:[row(91)]},{[orders]:[row(92)]},'hold'], // even the precautionary copy was denied
-  ['db-unavailable',{},null,'unknown'] // no sentinel, no reliable DB listing
+  ['hold-failed',{[orders]:[row(91)]},{[orders]:[row(92)]},'hold'] // even the precautionary copy was denied
 ]) test(`v3.3.1: ${reason} (${fault||Object.keys(seed).length}) preserves originals; offline protected login never falls back to a cached user`,async ctx=>{
   let offline=true;
   const {page,writes}=await site(ctx,{fault,seed:{[session]:admin.id,[users]:[admin],...seed},deviceSeed:loaded,onRead:()=>offline?'offline':null});
@@ -717,4 +729,138 @@ for (const [reason, seed, loaded, fault] of [
   assert.deepEqual(writes,[]);
   for (const [k,v] of Object.entries(seed)) assert.equal(await page.evaluate(k=>window.nativeRead(k),k),JSON.stringify(v));
   for (const [k,v] of Object.entries(loaded||{})) assert.equal(await deviceValue(page,k),JSON.stringify(v));
+});
+
+const entryMarker='@pv-entry/v1/'+encodeURIComponent('/crm/');
+for (const [reason,fault,desktop,oldNative,oldDB] of [
+  ['incomplete-queue',null,true,{pv_pending_keys:[orders]},{[orders]:[row(92)]}],
+  ['incomplete-queue',null,false,{...queued(row(91)),[orderBox]:deltaFor(row(99))},{[orders]:[row(92)]}],
+  ['db-unavailable','unknown',false,{},queued(row(91))], // unavailable open + no reliable databases() + hidden work
+  ['db-unavailable','open',true,{[deviceMarker]:'1'},queued(row(91))]
+]) test(`v3.7.1 regular sign-in: ${reason} (${desktop?'table':'cards'}), edit and reopen without ever replaying or modifying held work`,async ctx=>{
+  const ghost={...admin,id:88,username:'cached-only'};
+  const seed={...oldNative,[users]:[ghost],[session]:ghost.id};
+  let state='offline',writeCount=0;
+  // The legacy grid derives display-only waitingExited fields for confirmed
+  // rows. Opening/editing one row must not republish historical rows (or
+  // another agent's rows) just because those fields are absent on the server.
+  const rows=Array.from({length:54},(_,i)=>row(i+1,i%3?{statut:'Confirmé',ville:' Rabat  ',dateConfirmation:oldDay}:{}));
+  rows.push(row(77,{agent:'Demo B',statut:'Confirmé'}));
+  const {page,db,writes}=await site(ctx,{desktop,seed,deviceSeed:oldDB,fault,rows,
+    onRead:()=>state==='offline'?'offline':state==='invalid'?{json:{ok:true}}:null,
+    onWrite(p,server){if(p.key===orders){writeCount++;const id=p.d[0].id;server[orders]={t:t+writeCount,d:server[orders].d.map(o=>o.id===id?p.d[0]:o)};return {json:{ok:true,t:t+writeCount}}}}
+  });
+  const retry=page.getByRole('button',{name:'عاود المحاولة',exact:true});await retry.waitFor();
+  assert.equal(await page.locator('#pv-protected-orders').count(),0);assert.equal(await page.locator('form').count(),0);
+  assert.equal(await page.getByText('فتح آخر نسخة فهاد الجهاز بلا اتصال').count(),0);
+  assert.equal(await page.evaluate(k=>window.nativeRead(k),entryMarker),null);
+  state='invalid';await refresh(page);await retry.waitFor();assert.equal(await page.locator('form').count(),0);
+  state='online';await retry.click();await page.getByPlaceholder('اسم المستخدم').waitFor();
+  assert.equal(await page.evaluate(()=>window.PVDevice.entry),reason);assert.equal(await page.evaluate(k=>window.nativeRead(k),entryMarker),reason);
+  assert.equal(await deskRows(page).count(),0);assert.deepEqual(writes,[]);
+  await login(page,ghost);await page.getByPlaceholder('اسم المستخدم').waitFor();
+  assert.equal(await agentNav(page).count(),0);
+  await login(page,agent);await agentRange(page,1,54);await turnAgentPage(page);await agentRange(page,2,54);
+  const names=desktop?deskNames(page):page.getByPlaceholder('Nom & Prénom');assert.equal(await names.count(),4);
+  const save=page.waitForResponse(r=>r.request().method()==='POST'&&r.request().postDataJSON()?.key===orders);
+  await names.last().fill('Saved from regular CRM');await save;await page.waitForFunction(()=>!window.__pvUnsynced());
+  assert.ok(await page.evaluate(()=>window.PVDevice.checkpoint()));
+  assert.deepEqual(writes.filter(p=>p.key===orders).map(p=>p.d.map(o=>[o.id,o.nom])),[[[1,'Saved from regular CRM']]]);
+  assert.equal(db[orders].d.length,55);assert.equal(db[orders].d.find(o=>o.id===1).nom,'Saved from regular CRM');
+  // Original DB opens again. A reload must not reelect stale orders/session/intent.
+  await page.evaluate(()=>sessionStorage.setItem('allowDevice','1'));await page.reload();await agentRange(page,1,54);
+  await turnAgentPage(page);await visible(page,'Saved from regular CRM');assert.equal(writeCount,1);
+  for(const [k,v] of Object.entries(seed))if(k!==session)assert.equal(await page.evaluate(k=>window.nativeRead(k),k),JSON.stringify(v));
+  assert.equal(await page.evaluate(k=>window.nativeRead(k),session),null,'old standalone sheets cannot inherit the cached administrator');
+  for(const [k,v] of Object.entries(oldDB))assert.equal(await deviceValue(page,k),JSON.stringify(v));
+});
+
+for (const fault of ['open','stalled-open']) test(`v3.7.1 ${fault}: no online claim while disconnected; retry can recover the original provable outbox`,async ctx=>{
+  const edit=row(1,{nom:'Held before promotion',_u:t+1,_f:{nom:t+1}}),source=queued(edit),sent=[];let offline=true;
+  const {page,writes}=await site(ctx,{fault,seed:{[session]:agent.id},deviceSeed:source,onRead:()=>offline?'offline':null,onWrite:(p,db)=>{
+    if(p.key===orders){db[orders]={t:t+1,d:[edit]};sent.push(p);return {json:{ok:true,t:t+1}}}
+  }});
+  await page.getByRole('button',{name:'عاود المحاولة',exact:true}).waitFor({timeout:13000});
+  assert.equal(await page.evaluate(k=>window.nativeRead(k),entryMarker),null);assert.deepEqual(writes,[]);
+  offline=false;await page.evaluate(()=>sessionStorage.setItem('allowDevice','1'));await page.reload();await visible(page,'Held before promotion');
+  await page.waitForFunction(()=>window.PVDevice && !window.__pvUnsynced());assert.deepEqual(sent,[source[orderBox]]);
+  assert.equal(await page.evaluate(k=>window.nativeRead(k),entryMarker),null);
+});
+
+test('v3.7.1 native workspace: 2,233 orders, lost ACK and later edit survive a disconnected reload in one small checkpoint',async ctx=>{
+  const rows=Array.from({length:2233},(_,i)=>row(i+1,{agent:i<2?agent.agent:'Demo B',statut:i<2?'':'Confirmé',remarques:'x'.repeat(2900)}));
+  const old=queued(row(99,{nom:'Never replay this'}));let offline=false,release,n=0;const ack=[],lost=new Promise(r=>release=r);
+  const {page,db}=await site(ctx,{rows,deviceSeed:old,fault:'unknown',onRead:()=>offline?'offline':null,onWrite:async(p,server)=>{
+    if(offline)return 'offline';if(p.key!==orders)return;
+    if(n++===0){await lost;return {body:'{'};}
+    const changed=new Map(p.d.map(o=>[o.id,o]));server[orders]={d:server[orders].d.map(o=>changed.get(o.id)||o),t:server[orders].t+1};ack.push(p);return {json:{ok:true,t:server[orders].t}};
+  }});
+  await login(page,agent);await visible(page,'Demo order 1');
+  const req=page.waitForRequest(r=>r.method()==='POST'&&r.postDataJSON().key===orders);
+  try {
+    await page.locator('input[value="Demo order 1"]').fill('First new work');const first=(await req).postDataJSON();
+    await page.locator('input[value="Demo order 2"]').fill('Later new work');
+    await page.waitForFunction(k=>localStorage.getItem('pv_followup_'+k)==='1',orders);
+    assert.ok(await page.evaluate(()=>window.PVDevice.checkpoint()));
+    const frame=await page.evaluate(k=>window.nativeRead(k+':@work'),entryMarker);assert.ok(frame.length<50000);
+    const data=new Map(JSON.parse(frame).items);assert.deepEqual(JSON.parse(data.get(orders)).map(o=>o.id).sort(),[1,2]);
+    assert.deepEqual(JSON.parse(data.get(orderBox)),first);assert.equal(await page.evaluate(k=>window.nativeRead(k),orders),null);
+    offline=true;release();await page.getByText('محفوظ فالهاتف · فانتظار تأكيد السيرفر',{exact:true}).waitFor();
+    await page.reload();await page.getByRole('button',{name:'عاود المحاولة',exact:true}).waitFor();
+    assert.equal(await page.locator('form,tbody tr').count(),0);assert.equal(await page.getByText('فتح آخر نسخة فهاد الجهاز بلا اتصال').count(),0);
+    db[orders].d.push(row(5500,{nom:'Remote arrival'}));offline=false;await refresh(page);await visible(page,'Remote arrival');
+    await page.waitForFunction(k=>!localStorage.getItem('pv_outbox_'+k)&&!window.__pvUnsynced(),orders);
+    assert.deepEqual(ack[0],first);assert.deepEqual(ack.map(p=>p.d.map(o=>o.id)),[[1],[2]]);
+    assert.deepEqual(db[orders].d.slice(0,2).map(o=>o.nom),['First new work','Later new work']);
+    assert.equal(await page.evaluate(k=>JSON.parse(localStorage.getItem(k)).length,orders),2234);
+    assert.ok(await page.evaluate(()=>window.PVDevice.checkpoint()));
+    assert.deepEqual(JSON.parse(await page.evaluate(k=>window.nativeRead(k+':@work'),entryMarker)).items,[]);
+  } finally {release()}
+});
+
+for(const mode of ['db-unavailable','incomplete-queue']) test(`v3.7.1 admin reader follows the signed-in workspace, not a held admin (${mode})`,async ctx=>{
+  const fault=mode==='db-unavailable'?'unknown':null;
+  const {page,writes}=await site(ctx,{fault,seed:{[session]:admin.id,[users]:[admin,agent],pv_pending_keys:[orders]},deviceSeed:{[orders]:[row(99)]}});
+  await login(page,agent);await visible(page,'Demo order 1');await page.evaluate(()=>window.PVDevice.checkpoint());
+  assert.equal(await page.evaluate(k=>window.nativeRead(k),session),String(agent.id)); // live agent, not held admin, in legacy sheets
+  await page.goto(origin+'digylog-admin.html?suivie=1');await page.locator('#load').getByText(/حساب الأدمين/).waitFor();
+  const action=p=>p.action==='digylog_suivie';assert.equal(writes.filter(action).length,0);
+  await page.goto(origin);await visible(page,'Demo order 1');await page.getByTitle('تسجيل الخروج من الحساب').click();await login(page,admin);
+  const link=page.getByRole('link',{name:'Digylog',exact:true});await link.waitFor();await page.evaluate(()=>window.PVDevice.checkpoint());
+  const get=page.waitForRequest(r=>r.method()==='POST'&&action(r.postDataJSON()));await page.goto(origin+'digylog-admin.html?suivie=1');
+  const payload=(await get).postDataJSON();assert.equal(payload.op,'view');assert.equal(payload.adminId,admin.id);
+});
+
+test('v3.7.1 full native quota: an incomplete split can pin a writable IDB without evicting any site data',async ctx=>{
+  const {page}=await site(ctx,{quota:'full',seed:{pv_pending_keys:[orders]},deviceSeed:{[orders]:[row(92)]}});
+  await login(page,agent);await visible(page,'Demo order 1');assert.equal(await page.evaluate(()=>window.PVDevice.entry),'incomplete-queue');
+  assert.ok(await page.evaluate(()=>{const before=Number(sessionStorage.getItem('filler-length'));return before>0 && window.nativeRead('unrelated-filler').length===before}));
+  await page.reload();await visible(page,'Demo order 1');assert.equal(await page.evaluate(()=>window.PVDevice.mode),'indexeddb');
+  assert.equal(await page.evaluate(()=>window.nativeRead('pv_pending_keys')),JSON.stringify([orders]));
+  assert.deepEqual(JSON.parse(await deviceValue(page,orders)),[row(92)]);
+});
+
+for (const [fault,quota,choice] of [['deny-new-db',false,'incomplete-native'],['deny-original','full','db-separate']])
+  test(`v3.7.1 can use the other writable store at first entry (${choice}), never rotate an active queue`,async ctx=>{
+    const {page}=await site(ctx,{fault,quota,seed:{pv_pending_keys:[orders]},deviceSeed:{[orders]:[row(99)]}});
+    await login(page,agent);await visible(page,'Demo order 1');assert.equal(await page.evaluate(()=>window.PVDevice.entry),choice);
+    await page.evaluate(()=>window.PVDevice.checkpoint());await page.reload();await visible(page,'Demo order 1');
+    assert.equal(await page.evaluate(()=>window.PVDevice.entry),choice);assert.equal(await page.evaluate(()=>window.nativeRead('pv_pending_keys')),JSON.stringify([orders]));
+  });
+
+test('v3.7.1 pinned DB temporarily blocked: hold the new outbox as well as both originals, recover exactly the new edit when it reopens',async ctx=>{
+  let drop=true;const posts=[];
+  const {page}=await site(ctx,{seed:{pv_pending_keys:[orders]},deviceSeed:{[orders]:[row(94)]},onWrite:(p,db)=>{
+    if(p.key!==orders)return;posts.push(p);if(drop)return 'offline';db[orders]={d:p.d,t:t+1};return {json:{ok:true,t:t+1}};
+  }});
+  await login(page,agent);await visible(page,'Demo order 1');const sent=page.waitForRequest(r=>r.method()==='POST'&&r.postDataJSON().key===orders);
+  await page.locator('input[value="Demo order 1"]').fill('New held edit');const first=(await sent).postDataJSON();
+  await page.getByText('محفوظ فالهاتف · فانتظار تأكيد السيرفر',{exact:true}).waitFor();
+  await page.addInitScript(()=>{if(sessionStorage.getItem('block-pinned')){const open=IDBFactory.prototype.open;IDBFactory.prototype.open=function(n,...args){if(n.startsWith('pv-crm-entry-v1:'))throw Error('Denied');return open.call(this,n,...args)}}});
+  await page.evaluate(()=>sessionStorage.setItem('block-pinned','1'));await page.reload();
+  await page.locator('#pv-protected-orders').getByText('تشخيص: entry-unavailable').waitFor();
+  assert.equal(await page.evaluate(k=>window.nativeRead(k),entryMarker),'incomplete-queue');assert.deepEqual(posts,[first]);
+  await page.evaluate(()=>sessionStorage.removeItem('block-pinned'));drop=false;await page.getByRole('button',{name:'عاود فتح CRM العادي'}).click();
+  await visible(page,'New held edit');await page.waitForFunction(()=>!window.__pvUnsynced());assert.deepEqual(posts,[first,first]);
+  assert.deepEqual(JSON.parse(await deviceValue(page,orders)),[row(94)]);
 });

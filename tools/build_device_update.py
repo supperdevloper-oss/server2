@@ -17,7 +17,7 @@ def device_index(html):
     html = patch(html, '<script src="push.js?v=106" defer></script>', '<meta name="pv-push-asset" content="push.js?v=106">')
     html = patch(html, "(function () {\n  'use strict';\n  const BIG = new Set(['paraveda_orders_v5']);",
                  'const Rd=' + token[1] + ';\n' + js('protected-orders.js') +
-                 "(async () => {\ntry { await (async function () {\n  'use strict';\n" + js('device-db.js'))
+                 "(async () => {\ntry { await (async function () {\n  'use strict';\n" + js('device-db.js') + js('entry-space.js') + js('entry-journal.js'))
     html = replace_section(html, '  const mem = new Map();', '/* ===== PV-STORAGE:END ===== */',
                            js('device-reconcile.js') + js('device-store.js') +
                            '})(); } catch (err) { pvProtectedOrders(Rd,err); return; }\n')

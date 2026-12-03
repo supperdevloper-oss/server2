@@ -608,10 +608,12 @@
         $('refresh').onclick = () => act('get');
         try {
           const keys=['paraveda_session_v1','paraveda_users_v1'];
-          const db=await pvOpenDeviceDB();
+          const entry=pvEntryChoice(), isolated=pvEntryIsDB(entry);
+          const db=entry && !isolated ? null : await pvOpenDeviceDB(isolated ? pvEntryDB : pvDeviceDBName, isolated);
+          if (isolated && !db) throw Error('entry-unavailable');
           // If the native quota was full, one or both keys live in the
           // device DB. Read only these two values, not the order cache.
-          let pair=keys.map(k=>localStorage.getItem(k));
+          let pair=keys.map(k=>isolated ? null : localStorage.getItem((entry ? pvEntryPrefix : '')+k));
           if (db) try {
             pair=await new Promise((resolve,reject)=>{
               const tx=db.transaction('kv'), kv=tx.objectStore('kv'), result=pair.slice();
