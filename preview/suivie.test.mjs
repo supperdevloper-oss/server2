@@ -33,7 +33,7 @@ test('Suivie reads all periods/statuses by unique saved tracking: writes exactly
   s.history('B-02',[ev('Retournée'),ev('Livrée','2026-03-01')]);s.history('C-03',[ev('Livré')]);s.history('0044',[ev('Livrée','2026-10-01'),ev('Retour en cours','2026-11-01')]);s.history('E-05',[ev(6)]);s.history('F-06',[ev('Annulée')]);s.history('G-07',[ev('Refusée')]);s.history('H-08',[ev('Non livrée')]);
   s.history('I-09',[ev(8)]);s.history('J-10',[ev('Retournée','25/11/2026',{'old value':'Livrée'}),ev('Livrée','25/11/2026',{'old value':'En cours de livraison'})]);s.save();
   const before=s.read('crm_data.json'),legacy=s.txt('digylog_cfg.json');const v=await s.op('view');assert.equal(v.enabled,false);assert.deepEqual(v.coverage,{published:16,eligible:10,without:1,review:5});assert.deepEqual(s.counts(),{});
-  await s.enable();assert.deepEqual(s.read('crm_data.json'),before);const partial=await s.op('step');assert.equal(partial.counts.checked,5);assert.equal(partial.completed,0);const result=await s.op('step');assert.ok(result.completed);assert.deepEqual(result.counts,{checked:10,delivered:2,returned:3,same:1,other:4,unverified:0,changedRow:0});assert.equal(s.counts().info,4);
+  await s.enable();assert.deepEqual(s.read('crm_data.json'),before);const partial=await s.op('step');assert.equal(partial.counts.checked,5);assert.equal(partial.completed,0);const result=await s.op('step');assert.ok(result.completed);assert.deepEqual(result.counts,{checked:10,delivered:2,returned:3,same:1,other:4,unverified:0,changedRow:0});assert.equal(s.counts().info,10);
   const changed=s.read('crm_data.json'),expect=new Map([[0,'Livrée'],[1,'Retour'],[2,'Livrée'],[8,'Retour'],[9,'Retour']]);
   rows.forEach((o,i)=>{const n=changed[K].d[i];if(expect.has(i)){const stamp=n._f.livraison;assert.ok(stamp>o._f.livraison);assert.deepEqual(n,{...o,livraison:expect.get(i),_u:stamp,_f:{...o._f,livraison:stamp}})}else assert.deepEqual(n,o)});
   assert.deepEqual({...changed,[K]:before[K]},before);const n=s.counts().history;assert.equal((await s.op('step')).counts.checked,10);assert.equal(s.counts().history,n);
@@ -60,13 +60,14 @@ test('Suivie never uses an older terminal event, unordered conflicting ties, a w
   s.history('A-01',[ev('Livrée','2026-11-25'),ev('En transit','2026-11-25')]);s.info('A-01',{order:{traking:'WRONG',status:'Livrée'}});
   s.history('B-02',[ev('Retournée','2026-11-25',{idStatus:6})]);s.info('B-02',{data:{order:{tracking:'b-02',status:{name:'Retournée',id:8},updatedAt:'2026-11-26'}}});
   s.history('C-03',[ev('Non livrée')]);s.history('D-04',[ev('Livrée','2026-11-20')]);s.save();await s.enable();
-  let p=await s.op('step');assert.equal(p.counts.unverified,1);assert.ok(p.completed);assert.equal(p.counts.checked,4);assert.equal(p.counts.returned,1);assert.equal(p.counts.other,1);assert.equal(s.counts().info,3);
+  let p=await s.op('step');assert.equal(p.counts.unverified,1);assert.ok(p.completed);assert.equal(p.counts.checked,4);assert.equal(p.counts.returned,1);assert.equal(p.counts.other,1);assert.equal(s.counts().info,4);
   assert.deepEqual(s.orders().map(o=>o.livraison),['Expédier vers','Retour','Expédier vers','Livrée']);
   // Late, older history and stale infos may not turn the returned parcel back into delivered.
   s.history('A-01',[ev('Reportée')]);s.history('B-02',[ev('Livrée','2026-11-01')]);s.info('B-02',{tracking:'B-02',status:'Livrée',updatedAt:'2026-11-20'});s.history('D-04',[ev('Retournée','2026-11-26')]);s.save();s.advance();p=await s.op('step');assert.equal(p.counts.unverified,1);assert.deepEqual(s.orders().map(o=>o.livraison),['Expédier vers','Retour','Expédier vers','Retour']);
-  s.advance();const all='/historics?trackings=A-01,B-02,C-03,D-04';s.routes[all]=[429,{message:'PRIVATE'}];s.save();const before=s.txt('crm_data.json');p=await s.op('step');assert.equal(p.issue,'carrier-busy');assert.ok(p.retry>=60);assert.equal(p.held,false);const calls=s.counts();await s.op('step');assert.deepEqual(s.counts(),calls);assert.equal(s.txt('crm_data.json'),before);
-  s.advance();s.routes[all]=[503,null];s.save();assert.equal((await s.op('step')).issue,'carrier-unavailable');s.advance();s.routes[all]=[200,{success:false,error:'PRIVATE'}];s.save();assert.equal((await s.op('step')).issue,'carrier-response');
-  s.advance();s.routes[all]=[403,{}];s.save();p=await s.op('step');assert.equal(p.issue,'carrier-auth');assert.equal(p.held,true);s.advance(3600);const prev=s.counts();await s.op('step');assert.deepEqual(s.counts(),prev);assert.equal(s.txt('crm_data.json'),before);
+  const outage=r=>{for(const tr of ['A-01','B-02','C-03','D-04'])s.routes['/historics?trackings='+tr]=r;s.save()};
+  s.advance();outage([429,{message:'PRIVATE'}]);const before=s.txt('crm_data.json');p=await s.op('step');assert.equal(p.issue,'carrier-busy');assert.ok(p.retry>=60);assert.equal(p.held,false);const calls=s.counts();await s.op('step');assert.deepEqual(s.counts(),calls);assert.equal(s.txt('crm_data.json'),before);
+  s.advance();outage([503,null]);assert.equal((await s.op('step')).issue,'carrier-unavailable');s.advance();outage([200,{success:false,error:'PRIVATE'}]);assert.equal((await s.op('step')).issue,'carrier-response');
+  s.advance();outage([403,{}]);p=await s.op('step');assert.equal(p.issue,'carrier-auth');assert.equal(p.held,true);s.advance(3600);const prev=s.counts();await s.op('step');assert.deepEqual(s.counts(),prev);assert.equal(s.txt('crm_data.json'),before);
 });
 
 test('Suivie revalidates row identity, ownership and field clocks after network I/O against fresh mirror/journal, without clobbering concurrent edits',async t=>{
@@ -82,7 +83,7 @@ test('Suivie revalidates row identity, ownership and field clocks after network 
 test('same-day transition extension beats the previous terminal watermark; a truncated, contradictory or untyped history cannot reverse it',async t=>{
   const s=await site(t,[row(1,'T-01')]),first=ev('Livrée','2026-10-10',{'old value':'En transit'}),last=ev('Retor','2026-10-10',{'old value':'Livrée'});
   s.history('T-01',[first]);s.save();await s.enable();assert.equal((await s.op('step')).counts.delivered,1);
-  s.advance();s.history('T-01',[last,first]);s.save();assert.equal((await s.op('step')).counts.returned,1);assert.equal(s.counts().info,undefined);
+  s.advance();s.history('T-01',[last,first]);s.save();assert.equal((await s.op('step')).counts.returned,1);assert.equal(s.counts().info,2);
   s.advance();s.history('T-01',[first]);s.save();assert.equal((await s.op('step')).counts.unverified,1);assert.equal(s.orders()[0].livraison,'Retour');
   s.advance();s.history('T-01',[ev('Livrée','2026-11-25'),ev('En transit','2026-11-26',{type:''})]);s.save();assert.equal((await s.op('step')).counts.unverified,1);
   s.advance();s.history('T-01',[ev('Livrée','2026-11-26',{tracking:'OTHER'})]);s.info('T-01',{tracking:'OTHER',status:'Livrée'});s.save();assert.equal((await s.op('step')).counts.unverified,1);assert.equal(s.orders()[0].livraison,'Retour');
@@ -116,7 +117,7 @@ test('Suivie selects across 2,646 published + 450 deleted rows with separate mir
   const n=2646,old=Date.now()-500000;const rows=Array.from({length:n+450},(_,i)=>{const tr='S'+String(200000+i)+'CA',o=row(1796000000000000+i,tr,{nom:'Synthetic '+i,agent:i%2?'Meryam':'Hafida',_u:old,prix:190,qte:1,produit:'Article',adresse:'Adresse fictive '+i,ville:'Agadir',remarques:'note de test '.repeat(5),dateExp:'2024-04-05',commission:20,statut:'Confirmé',livraison:'Livrée',originLead:'Leader',waitingExitedAgent:'Meryam',waitingExitedQty:1,waitingExitedAt:old,waitingExitedClient:'Synthetic '+i,waitingExitedDate:'2024-04-05',waitingExitedBy:'fixture',carosellFlag:'',carousell:'',upsell:0,link:'',fees:''});o._f=Object.fromEntries(Object.keys(o).filter(k=>!k.startsWith('_')).map(k=>[k,old]));if(i>=n)o._del=1;return o;});
   const s=await site(t,rows,{restricted:false});s.php.mkdir('/crm-paraveda-data');s.php.writeFile('/crm-paraveda-data/crm_data.json',' '+s.txt('crm_data.json'));
   for(const o of rows.slice(0,25))s.history(o.tracking,[ev('Retournée')]);s.save();await setPhpIniEntries(s.php,{memory_limit:'64M'});
-  const a=await s.enable();assert.deepEqual(a.coverage,{published:n,eligible:n,without:0,review:0});let p;for(let i=0;i<6;i++)p=await s.op('step');assert.equal(p.counts.returned,25);assert.equal(p.pace.checked,25);assert.equal(p.completed,0);assert.equal(s.counts().history,6);assert.equal(s.counts().info,undefined);
+  const a=await s.enable();assert.deepEqual(a.coverage,{published:n,eligible:n,without:0,review:0});let p;for(let i=0;i<6;i++)p=await s.op('step');assert.equal(p.counts.returned,25);assert.equal(p.pace.checked,25);assert.equal(p.completed,0);assert.deepEqual(s.counts(),{history:26,info:25});
   const d=s.orders();assert.equal(d.length,n+450);assert.ok(d.every((o,i)=>o.livraison===(i<25?'Retour':'Livrée')));assert.equal(s.php.readFileAsText('/crm-paraveda-data/crm_data.json'),s.txt('crm_data.json'));
 });
 
@@ -142,8 +143,8 @@ $chunks=['{"S-01":[]}'];$failed=true;$cut=pv_sv_histories(['S-01'],'synthetic-ke
 // Execute the actual, single-use CLI SAPI against a copy of this synthetic
 // site's disk, then carry its persisted state back to the web SAPI. No server,
 // network access, real throttle sleeps, or HTTP stand-in for the cron command.
-async function cron(s,exit=0) {
-  const {php}=await createDemo();const disk=['crm_data.json',cfg,'journal.log','.demo-suivie-calls.json'];
+async function cron(s,exit=0,extraDisk=[]) {
+  const {php}=await createDemo();const disk=['crm_data.json',cfg,'journal.log','.demo-suivie-calls.json',...extraDisk];
   for(const n of [...disk,'api.php','.clock','.demo-carrier.json','.demo-routing.json','digylog_cfg.json'])if(s.php.fileExists('/demo/'+n))php.writeFile('/demo/'+n,s.txt(n));
   php.writeFile('/demo/cron.php',`<?php register_shutdown_function(function(){ $out=[];foreach(${JSON.stringify(disk)} as $n)if(is_file(__DIR__.'/'.$n))$out[$n]=file_get_contents(__DIR__.'/'.$n);echo "\\nRESULT:".json_encode($out); });require __DIR__.'/api.php';`);
   const r=await php.cli(['php','/demo/cron.php','--digylog-suivie','/demo']);const [text,status]=await Promise.all([r.stdoutText,r.exitCode]);const [message,data]=text.split('\nRESULT:');assert.equal(status,exit,message);
@@ -159,9 +160,9 @@ test('real minute scheduler sustains 25 exact writebacks in consecutive calendar
   let p=await s.op('step');assert.deepEqual(p.pace,{target:25,minute:1800000000,checked:5,written:5});
   p=await cron(s);assert.equal(p.counts.checked,25);assert.equal(p.pace.written,25);assert.equal(p.cronRecent,true);assert.equal(p.retry,60);
   const calls=s.counts();await s.op('step');p=await cron(s);assert.deepEqual(s.counts(),calls);assert.equal(p.counts.checked,25);
-  // Only 1 bulk GET per five; every missing status gets an exact, independently
-  // matched infos lookup. No N extra histories when infos was already sufficient.
-  assert.deepEqual(calls,{history:6,info:25});
+  // One probe + 25 independently keyed history reads and 25 cards in five
+  // waves. Empty histories do not trigger a bulk backstop when cards suffice.
+  assert.deepEqual(calls,{history:26,info:25});
   s.advance(60);p=await s.op('step');assert.equal(p.pace.checked,25);assert.deepEqual(s.counts(),calls,'browser only observes a recent cron');
   p=await cron(s);assert.deepEqual(p.pace,{target:25,minute:1800000060,checked:25,written:25});assert.equal(p.counts.checked,50);assert.equal(p.completed,0);
   s.advance(60);p=await cron(s);assert.equal(p.pace.checked,7);assert.equal(p.pace.written,7);assert.ok(p.completed);assert.equal(p.counts.checked,57);
@@ -169,7 +170,7 @@ test('real minute scheduler sustains 25 exact writebacks in consecutive calendar
   s.advance(60);p=await cron(s);assert.equal(p.pace.checked,25);assert.equal(p.pace.written,0);assert.equal(p.counts.same,25); // rechecking isn't 25 mutations
 });
 
-test('partial bulk replies use singleton keyed histories when infos lacks a status, never positional results or contradictory infos; 429 pauses the entire wave and resumes its cursor',async t=>{
+test('exact histories take precedence; a bulk-only backstop can recover a genuinely absent code, never positional results or contradictory infos; 429 pauses the entire wave and resumes its cursor',async t=>{
   const ids=Array.from({length:25},(_,i)=>'S-'+(400+i)),s=await site(t,ids.map((tr,i)=>row(i+1,tr)));
   for(let i=0;i<ids.length;i+=5){const [a,b,c,d,e]=ids.slice(i,i+5);
     s.routes['/historics?trackings='+ids.slice(i,i+5).join(',')]=[200,{[a]:[ev('Retournée')],[b]:[]}];
@@ -223,7 +224,7 @@ echo json_encode([$wire,$removed,$closed,$res,pv_sv_wave_issue($res,true),array_
 test('short CRM lock contention retries the local commit, not the carrier or the measured counters',async t=>{
   const s=await site(t,[row(1,'T-201'),row(2,'T-202')]);s.history('T-201',[ev('Retournée')]);s.history('T-202',[ev('Livrée')]);s.save();await s.enable();
   s.php.writeFile('/demo/api.php',s.txt('api.php').replace('function pv_route_lock($s,&$busy=null) {',`function pv_route_lock($s,&$busy=null) {static $n=0;if(basename($s['lock'])==='.crm.lock' && ++$n<3){$busy=true;return false;}`));
-  const p=await s.op('step');assert.deepEqual(p.pace,{target:25,minute:1800000000,checked:2,written:2});assert.equal(p.counts.checked,2);assert.deepEqual(s.counts(),{history:2});assert.deepEqual(s.orders().map(o=>o.livraison),['Retour','Livrée']);
+  const p=await s.op('step');assert.deepEqual(p.pace,{target:25,minute:1800000000,checked:2,written:2});assert.equal(p.counts.checked,2);assert.deepEqual(s.counts(),{history:3,info:2});assert.deepEqual(s.orders().map(o=>o.livraison),['Retour','Livrée']);
 });
 
 test('v3.6 sealed mid-sweep checkpoint, one-code split hint and read cooldown survive an upgrade without reactivation; timed fallback waves then check the next 25',async t=>{
@@ -235,15 +236,14 @@ test('v3.6 sealed mid-sweep checkpoint, one-code split hint and read cooldown su
   await s.php.run({scriptPath:'/demo/previous.php',relativeUri:url,method:'POST',headers:H,body:Buffer.from(JSON.stringify({action:'digylog_suivie',op:'view',adminId:9001}))});
   const protectedCfg=s.txt(cfg);let p=await s.op('view');assert.equal(s.txt(cfg),protectedCfg);assert.equal(p.counts.checked,97);assert.equal(p.enabled,true);assert.equal(p.pace.checked,0);
   const calls=s.counts();p=await cron(s);assert.deepEqual(s.counts(),calls);assert.equal(p.counts.checked,97);
-  // Deterministic latency, not a live SLA: 2 seconds for a bulk reply and
+  // Deterministic latency, not a live SLA: 2 seconds per exact-history wave and
   // 3 seconds for a five-wide fallback wave. The real scheduler's deadlines
   // and minute accounting see this elapsed time, not a zero-duration mock.
   const api=s.txt('api.php'),a=api.indexOf('function pv_sv_get('),b=api.indexOf('function pv_view_token()',a);
   const timed=api.slice(a,b).replaceAll('microtime(true)','((float)pv_sv_test_clock())')
-    .replace('function pv_sv_histories($codes,$token,$until=null,$lookup=null) {',"function pv_sv_histories($codes,$token,$until=null,$lookup=null) { file_put_contents(__DIR__.'/.clock',pv_sv_test_clock()+2);")
-    .replace('function pv_sv_gets($paths,$token,$until) {',"function pv_sv_gets($paths,$token,$until) { if($paths)file_put_contents(__DIR__.'/.clock',pv_sv_test_clock()+3);");
+    .replace('function pv_sv_gets($paths,$token,$until) {',"function pv_sv_gets($paths,$token,$until) { if($paths)file_put_contents(__DIR__.'/.clock',pv_sv_test_clock()+(strpos(reset($paths),'/historics?')===0?2:3));");
   s.php.writeFile('/demo/api.php',api.slice(0,a)+timed+api.slice(b));s.advance(60);p=await cron(s);
-  assert.equal(p.lastAt,1800000088); // includes one bounded singleton recheck against the newer old watermark
+  assert.equal(p.lastAt,1800000085); // 5 checkpoints × (2s histories + 3s cards), not 50 serial requests
   assert.equal(p.revision,initial.revision);assert.equal(p.counts.checked,122);assert.equal(p.pace.checked,25);assert.equal(p.pace.written,24);assert.equal(p.counts.unverified,1);
   assert.deepEqual(s.orders().map(o=>o.livraison),rows.map((o,i)=>i>97&&i<122?(i%2?'Retour':'Livrée'):'Expédier vers'));assert.equal(s.php.fileExists('/demo/.demo-attempts.json'),false);
 });
@@ -265,7 +265,7 @@ test('delivered-star backlog: older CRM orders, dated transitions, newer exact c
   assert.deepEqual(p.counts,{checked:25,delivered:20,returned:5,same:0,other:0,unverified:0,changedRow:0});
   assert.equal(p.pace.written,25);const d=s.read('crm_data.json');assert.deepEqual({...d,[K]:base[K]},base);
   for(const [i,o] of d[K].d.entries())assert.deepEqual(o,{...rows[i],livraison:i%5===4?'Retour':'Livrée',_u:o._f.livraison,_f:{...rows[i]._f,livraison:o._f.livraison}});
-  assert.deepEqual(s.counts(),{history:6,info:10,statuses:1});assert.equal(s.php.fileExists('/demo/.demo-attempts.json'),false);
+  assert.deepEqual(s.counts(),{history:26,info:25,statuses:1});assert.equal(s.php.fileExists('/demo/.demo-attempts.json'),false);
   s.advance(60);const p2=await cron(s);assert.equal(p2.counts.same,25);assert.equal(p2.pace.written,0);assert.deepEqual(s.read('crm_data.json'),d);
 });
 
@@ -337,7 +337,7 @@ test('one existing cron fixes precise delivered-star transitions with an unsigne
   for(let i=0;i<10;i+=5){const keys=ids.slice(i,i+5);s.routes['/historics?trackings='+keys.join(',')]=[200,Object.fromEntries(keys.map(tr=>[tr,[ev('En cours de livraison',cardAt)]]))]}
   s.save();await s.enable();await seedSeen(s,seen);const p=await cron(s);assert.equal(p.counts.checked,25);assert.equal(p.pace.written,25);assert.equal(p.counts.delivered,25);assert.equal(p.counts.unverified,0);
   assert.ok(s.orders().every((o,i)=>o.livraison==='Livrée' && o.statut==='Confirmé' && o.tracking===ids[i]));assert.equal(s.php.fileExists('/demo/.demo-attempts.json'),false);
-  assert.deepEqual(s.counts(),{history:31,info:25});s.advance(60);const again=await cron(s);assert.equal(again.pace.written,0);assert.equal(again.counts.same,25);
+  assert.deepEqual(s.counts(),{history:26,info:25});s.advance(60);const again=await cron(s);assert.equal(again.pace.written,0);assert.equal(again.counts.same,25);
 });
 
 // Native blue viewer first, then the explicit owner action against the same
@@ -348,14 +348,14 @@ test('blue viewer stays read-only; owner checks the same Tracking now: sealed ma
   const active=await s.enable(),once=()=>s.op('one',{ownerCode,revision:active.revision,tracking:' check-01 '});const at=Date.parse(panelAt)/1000,earlier=Date.parse(cardAt)/1000;
   await seedSeen(s,{[tr]:['other',at,'']});const before=s.txt('crm_data.json'),beforeCalls=s.counts();
   const v=await s.req({action:'digylog_order_status',orderId:851,tracking:tr},H,'/api.php');assert.equal(v.httpStatusCode,200);const {order}=v.json;assert.equal(order.tracking,tr);assert.equal(order.source,'infos');assert.equal(order.status,'Livrée *');assert.equal(order.updatedAt,cardAt);assert.equal(order.history[0].date,panelAt);assert.equal(order.history[0].location,'Livrée au client');assert.equal(s.txt('crm_data.json'),before);
-  const r=await once();assert.equal(r.readerVersion,'3.6.3');assert.equal(r.cronReader,null);assert.deepEqual(r.counts,active.counts);assert.deepEqual(r.pace,active.pace);assert.equal(r.completed,0);assert.equal(r.revision,active.revision);
+  const r=await once();assert.equal(r.readerVersion,'3.6.4');assert.equal(r.cronReader,null);assert.deepEqual(r.counts,active.counts);assert.deepEqual(r.pace,active.pace);assert.equal(r.completed,0);assert.equal(r.revision,active.revision);
   assert.deepEqual(r.one,{at:1800000000,outcome:'saved',before:'Expédier vers',after:'Livrée',viewerKey:'same',previous:{state:'other',at,signed:false},history:{state:'Livrée',at},historyReason:'ok',card:{state:'Livrée',at:earlier,echo:false},cardReason:'card-no-echo',decision:'star-agreement'});
   assert.doesNotMatch(JSON.stringify(r),/private fixture name|CHECK-01|0600000000|fixture-not-a-real-key|owner-code-only|keyHash|Hub fixture/i);
   assert.deepEqual(s.counts(),{history:beforeCalls.history+1,info:1});const persisted=s.read('crm_data.json');assert.deepEqual({...persisted,[K]:JSON.parse(before)[K]},JSON.parse(before));const cell=persisted[K].d[0],orig=JSON.parse(before)[K].d[0];assert.deepEqual(cell,{...orig,livraison:'Livrée',_u:cell._f.livraison,_f:{...orig._f,livraison:cell._f.livraison}});
   const normal=await s.req(null,H,'/api.php','GET');assert.equal(normal.json[K].d[0].livraison,'Livrée','ordinary grid snapshot, not a diagnostic counter');
   const calls=s.counts();assert.equal((await once()).one.outcome,'one-cooldown');assert.deepEqual(s.counts(),calls);s.advance(60);
   const again=await once();assert.equal(again.one.outcome,'already');assert.equal(again.one.after,'Livrée');assert.equal(again.one.previous.at,at,'save the carrier transition clock, not earlier metadata or inspection time');assert.deepEqual(s.read('crm_data.json'),persisted);
-  const tick=await cron(s);assert.equal(tick.cronReader,'3.6.3');assert.equal(tick.pace.checked,1);assert.equal(tick.counts.same,1);assert.equal(tick.pace.written,0);assert.equal(s.php.fileExists('/demo/.demo-attempts.json'),false);
+  const tick=await cron(s);assert.equal(tick.cronReader,'3.6.4');assert.equal(tick.pace.checked,1);assert.equal(tick.counts.same,1);assert.equal(tick.pace.written,0);assert.equal(s.php.fileExists('/demo/.demo-attempts.json'),false);
 });
 
 test('single check explains the actual sweep selector without any carrier read or cross-row write; owner, live admin, revision, allowed inputs and credential guards apply',async t=>{
@@ -406,4 +406,78 @@ test('a one-row check revalidates after I/O; both owner and cron refuse to claim
   s.advance(60);p=await one();assert.equal(p.one.outcome,'readback-mismatch');assert.equal(p.pace.written,0);assert.equal(p.one.previous,undefined);assert.deepEqual(s.read('crm_data.json'),d);
   s.advance(60);p=await cron(s,1);assert.equal(p.issue,'readback-mismatch');assert.equal(p.pace.checked,0);assert.equal(p.counts.delivered,0);assert.deepEqual(s.read('crm_data.json'),d);
   s.php.writeFile('/demo/api.php',api);s.advance(60);p=await cron(s);assert.equal(p.pace.written,1);assert.equal(s.orders()[0].livraison,'Livrée');assert.equal(s.orders()[0].remarques,'concurrent note');
+});
+
+test('unattended sweep finds 18 fresh deliveries hidden behind well-formed stale grouped histories and stale or absent cards; no owner repair and no second cron',async t=>{
+  const ids=Array.from({length:25},(_,i)=>'AUTO-'+(100+i));
+  const rows=ids.map((tr,i)=>row(510+i,tr,{livraison:i===21?'Livrée':'Expédier vers',statut:'Confirmé',dateCreation:i%2?'2024-02-05':'2026-11-28',prix:180+i}));
+  const s=await site(t,rows),early='2026-11-28T08:10:00Z',cardTime='2026-11-28T10:25:00Z',late='2026-11-29T16:15:20Z';
+  // No legacy star watermark needed. The grouped endpoint keeps returning
+  // a real but obsolete prefix; a per-Tracking read has a later dated event.
+  for(let i=0;i<25;i+=5){const group=ids.slice(i,i+5);s.routes['/historics?trackings='+group.join(',')]=[200,Object.fromEntries(group.map(tr=>[tr,[ev('En cours de livraison',early)]]))]}
+  ids.forEach((tr,i)=>{
+    const last=i<18?'Livrée *':i===18?'Retournée':i===21?'Livrée':'Reportée';
+    s.history(tr,[ev('En cours de livraison',early),ev(last,late)]);
+    if(i%3===1)s.info(tr,{order:{hub_id:1}}); // card without status, not an assertion of non-delivery
+    if(i%3===2)s.info(tr,{traking:tr,status:'En cours de livraison',updatedAt:cardTime});
+    if(i===23)s.history(tr,[ev('Livrée *',late,{tracking:'NOT-THIS-CODE'})]);
+    if(i===24){s.history(tr,[ev('Livrée *',late),ev('Retour',late)]);s.info(tr,{traking:tr,status:'Reportée',updatedAt:early});}
+  });s.save();const base=s.read('crm_data.json'),initial=await s.enable();
+  const wire='.fixture-waves';s.php.writeFile('/demo/api.php',s.txt('api.php').replace('function pv_sv_gets($paths,$token,$until) {',`function pv_sv_gets($paths,$token,$until) { if($paths)file_put_contents(__DIR__.'/${wire}',json_encode(array_values($paths)).PHP_EOL,FILE_APPEND);`));
+  let p=await cron(s,0,[wire]);const waves=s.txt(wire).trim().split('\n').map(line=>JSON.parse(line));
+  assert.ok(waves.every(x=>x.length<=5));assert.deepEqual(waves.flat().filter(v=>v.startsWith('/historics?')),ids.map(tr=>'/historics?trackings='+tr));assert.deepEqual(waves.flat().filter(v=>v.endsWith('/infos')),ids.map(tr=>'/order/'+tr+'/infos'));
+  assert.equal(p.counts.checked,25);assert.ok(p.completed);assert.equal(p.revision,initial.revision);
+  assert.equal(p.counts.delivered,18,'all 18 new deliveries must be persisted by a single unattended CLI tick');assert.equal(p.counts.returned,1);assert.equal(p.pace.written,19);
+  const saved=s.read('crm_data.json');assert.deepEqual({...saved,[K]:base[K]},base);
+  saved[K].d.forEach((o,i)=>{const before=rows[i];if(i>18)assert.deepEqual(o,before);else {const stamp=o._f.livraison;assert.ok(stamp>before._u);assert.deepEqual(o,{...before,livraison:i<18?'Livrée':'Retour',_u:stamp,_f:{...before._f,livraison:stamp}})}});
+  s.advance(60);p=await cron(s);assert.equal(p.pace.checked,25);assert.equal(p.pace.written,0);assert.deepEqual(s.read('crm_data.json'),saved);
+  // A later transition after the pass must still be picked up on the next
+  // unattended visit even for a previously final row. No date filter/reset.
+  s.history(ids[21],[ev('Retournée','2026-11-30T08:00:00Z'),ev('Livrée',late)]);
+  s.info(ids[18],{tracking:ids[18],status:'Livrée *',updatedAt:'2026-11-30T12:30:00Z'}); // card moves first on a previously final return
+  s.save();s.advance(60);p=await cron(s);assert.equal(p.counts.returned,1);assert.equal(p.counts.delivered,1);assert.equal(p.pace.written,2);assert.equal(s.orders()[21].livraison,'Retour');assert.equal(s.orders()[18].livraison,'Livrée');assert.equal(s.php.fileExists('/demo/.demo-attempts.json'),false);
+});
+
+test('exact per-parcel failures, conflicting clocks and wrong keys stay isolated even if the bulk backstop would label everything delivered',async t=>{
+  const ids=Array.from({length:10},(_,i)=>'STRICT-'+(710+i)),s=await site(t,ids.map((tr,i)=>row(300+i,tr)));
+  const early='2026-11-28T09:00:00Z',late='2026-11-29T15:00:00Z',newer='2026-11-30T15:00:00Z';
+  for(let i=0;i<ids.length;i+=5){const keys=ids.slice(i,i+5);s.routes['/historics?trackings='+keys.join(',')]=[200,Object.fromEntries(keys.map(tr=>[tr,[ev('Livrée *',newer)]]))]}
+  // Zero gets a verified keyed group-only history, as in earlier releases.
+  // Nothing else can be rescued by another parcel in that same response.
+  s.info(ids[0],{hub_id:1});s.routes['/historics?trackings='+ids[1]]=[200,{OTHER:[ev('Livrée *',late)]}];s.info(ids[1],{tracking:ids[1],status:'Livrée *',updatedAt:newer});
+  s.history(ids[2],[ev('Reportée',late)]);s.history(ids[3],[ev('Livrée *',late)]);s.info(ids[3],{tracking:ids[3],status:'En cours de livraison',updatedAt:newer});
+  s.history(ids[4],[ev('Livrée *',late)]);s.info(ids[4],{tracking:ids[4],status:'Retour',updatedAt:'2026-11-29'}); // same-day interval overlaps the exact event
+  s.routes['/historics?trackings='+ids[5]]=[503,{}];s.routes['/historics?trackings='+ids[6]]=[200,{success:false,error:'fixture'}];
+  s.history(ids[7],[ev('Retournée',late)]);s.info(ids[7],{tracking:'OTHER',status:'Retournée',updatedAt:late});
+  s.routes['/historics?trackings='+ids[8]]=[413,{}];s.history(ids[9],[ev('Retournée',late)]);s.info(ids[9],{tracking:ids[9],status:'Livrée *',updatedAt:early});
+  s.save();await s.enable();let p=await cron(s);assert.equal(p.counts.checked,10);assert.equal(p.pace.written,2);assert.deepEqual(s.orders().map(o=>o.livraison),ids.map((_,i)=>i===0?'Livrée':i===9?'Retour':'Expédier vers'));
+  s.history(ids[5],[ev('Livrée *',newer)]);s.history(ids[6],[ev('Livrée *',newer)]);s.save();s.advance(60);p=await cron(s);assert.equal(p.counts.delivered,2);assert.equal(p.counts.same,2);assert.equal(p.cronToday.delivered,3);assert.equal(p.cronToday.returned,1);
+});
+
+test('repeated carrier throttling automatically shrinks the retry checkpoint, retains the cursor and resumes without owner action, never spending over 25 slots',async t=>{
+  const ids=Array.from({length:25},(_,i)=>'BUDGET-'+(100+i)),s=await site(t,ids.map((tr,i)=>row(400+i,tr)));
+  for(const tr of ids)s.history(tr,[ev('Livrée *',panelAt)]);s.save();const active=await s.enable(),api=s.txt('api.php');
+  s.php.writeFile('/demo/api.php',api.replace('function pv_sv_gets($paths,$token,$until) {',"function pv_sv_gets($paths,$token,$until) { if(count($paths)>2) return array_fill_keys(array_keys($paths),[429,'{}','']);"));
+  let p=await cron(s,1);assert.equal(p.issue,'carrier-busy');assert.equal(p.cronToday.checked,0);s.advance(60);p=await cron(s,1);assert.equal(p.retry,120);assert.equal(p.counts.checked,0);
+  const n=s.counts();s.advance(60);p=await cron(s,1);assert.deepEqual(s.counts(),n);s.advance(60);p=await cron(s,1);assert.equal(p.pace.checked,2);assert.equal(p.cronToday.delivered,2);assert.equal(p.completed,0);assert.deepEqual(s.orders().map(o=>o.livraison),ids.map((_,i)=>i<2?'Livrée':'Expédier vers'));
+  s.php.writeFile('/demo/api.php',api);s.advance(60);p=await cron(s);assert.equal(p.revision,active.revision);assert.equal(p.issue,'');assert.equal(p.pace.checked,23);assert.equal(p.cronToday.checked,25);assert.equal(p.cronToday.delivered,25);assert.ok(p.completed);assert.ok(s.orders().every(o=>o.livraison==='Livrée'));
+});
+
+test('daily audit counts only verified CLI commits, excludes individual and browser writes, survives sweeps and resets on Casablanca midnight, not browser/UTC date',async t=>{
+  const ids=['DAY-01','DAY-02','DAY-03'],s=await site(t,ids.map((tr,i)=>row(100+i,tr)));
+  // Nov 28 22:58 UTC = Nov 28 23:58 in Casablanca; UTC date won't change.
+  const start=Date.parse('2026-11-28T22:58:00Z')/1000;s.advance(start-1800000000);
+  ids.forEach(tr=>s.history(tr,[ev('Livrée *','2026-11-28T14:00:00Z')]));s.save();const active=await s.enable();const one=await s.op('one',{ownerCode,revision:active.revision,tracking:ids[0]});assert.equal(one.one.outcome,'saved');assert.equal(one.cronToday.checked,0);assert.equal(one.cronToday.lastWriteAt,0);
+  let p=await cron(s);assert.deepEqual(p.cronToday,{day:'2026-11-28',checked:3,delivered:2,returned:0,lastWriteAt:start});assert.equal(p.counts.same,1);
+  s.advance(60);p=await cron(s);assert.equal(p.cronToday.checked,6);assert.equal(p.cronToday.delivered,2);assert.equal(p.cronToday.lastWriteAt,start);assert.equal(p.pace.written,0);
+  const paused=await s.op('pause',{revision:p.revision,ownerCode});assert.deepEqual(paused.cronToday,p.cronToday);const resumed=await s.enable();assert.deepEqual(resumed.cronToday,p.cronToday);
+  s.advance(60);p=await s.op('view');assert.deepEqual(p.cronToday,{day:'2026-11-29',checked:0,delivered:0,returned:0,lastWriteAt:0});
+  s.history(ids[2],[ev('Retournée','2026-11-29T00:00:00+01:00')]);s.save();p=await s.op('step');assert.equal(p.pace.written,1);assert.equal(p.cronToday.returned,0);
+  p=await cron(s);assert.equal(p.cronToday.checked,0);s.advance(60);p=await cron(s);assert.equal(p.cronToday.checked,3);assert.equal(p.cronToday.returned,0);assert.equal(p.cronToday.lastWriteAt,0);
+});
+
+test('a later agreeing exact card keeps its observation floor; an intervening return replay cannot undo it while the card is absent',async t=>{
+  const tr='CLOCK-301',s=await site(t,[row(301,tr)]);s.history(tr,[ev('Livrée *','2026-11-20')]);s.info(tr,{tracking:tr,status:'Livrée *',updatedAt:'2026-11-24T17:00:00Z'});s.save();await s.enable();assert.equal((await cron(s)).counts.delivered,1);
+  s.history(tr,[ev('Retournée','2026-11-23')]);delete s.routes['/order/'+tr+'/infos'];s.save();s.advance(60);let p=await cron(s);assert.equal(p.counts.unverified,1);assert.equal(p.pace.written,0);assert.equal(s.orders()[0].livraison,'Livrée');
+  s.history(tr,[ev('Retournée','2026-11-25')]);s.save();s.advance(60);p=await cron(s);assert.equal(p.pace.written,1);assert.equal(s.orders()[0].livraison,'Retour');
 });

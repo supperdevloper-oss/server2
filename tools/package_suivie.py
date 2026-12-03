@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Produce the v3.6.3 API + admin overlay for an installed v3.6.2.
+"""Produce the v3.6.4 automatic Suivie overlay for an installed v3.6.3.
 Authenticate both installed members against their last distributed encrypted
 release, and compare everything outside the Suivie changes to that baseline.
 Never distribute the private full build, an owner code, a ledger or site data.
@@ -24,13 +24,13 @@ def section(buf, start, end):
     return buf[:a], buf[a:b], buf[b:]
 
 
-def package(build, before, previous, previous_admin, owner, output):
+def package(build, before, previous, owner, output):
     key = owner.read_bytes().strip()
-    require(len(key) >= 16 and output.resolve() not in {p.resolve() for p in (build, before, previous, previous_admin, owner)})
-    with ZipFile(build) as z, ZipFile(before) as base, pyzipper.AESZipFile(previous) as api362, pyzipper.AESZipFile(previous_admin) as ui361:
-        require(z.namelist() == base.namelist() == FULL and api362.namelist() == ['api.php'] and ui361.namelist() == PAIR)
+    require(len(key) >= 16 and output.resolve() not in {p.resolve() for p in (build, before, previous, owner)})
+    with ZipFile(build) as z, ZipFile(before) as base, pyzipper.AESZipFile(previous) as installed:
+        require(z.namelist() == base.namelist() == FULL and installed.namelist() == PAIR)
         old, old_ui = (base.read(n) for n in PAIR)
-        require(old == api362.read('api.php', pwd=key) and old_ui == ui361.read(PAIR[1], pwd=key))
+        require(all(base.read(n) == installed.read(n, pwd=key) for n in PAIR))
         require(all(z.read(n) == base.read(n) for n in FULL[2:]))
         data = {n: z.read(n) for n in PAIR}
     start, end = b'/* Seller API reads for Suivie ONLY.', b'function pv_view_token() {'
@@ -38,16 +38,21 @@ def package(build, before, previous, previous_admin, owner, output):
     fragments = [p.read_bytes().removeprefix(b'<?php\n') for p in (SRC / 'suivie-carrier.php', SRC / 'suivie-sync.php')]
     reader = b'\n'.join(fragments) + b'\n'
     require(data['api.php'] == prefix + reader + suffix)  # viewer, sender, CLI entry point and seal unchanged
-    boundary = b'// Business enum, never a substring search.'
+    boundary = b'function pv_sv_history_reply('
     require(old_reader.count(boundary) == reader.count(boundary) == 1 and old_reader.split(boundary)[0] == reader.split(boundary)[0])
-    version = b'Paraveda / Digylog v3.6.1</b>'
+    version = b'Paraveda / Digylog v3.6.3</b>'
     require(old_ui.count(version) == 1)
-    expected = old_ui.replace(version, b'Paraveda / Digylog v3.6.3</b>')
+    expected = old_ui.replace(version, b'Paraveda / Digylog v3.6.4</b>')
     for start, end, src in ((b'<section id="svScreen"', b'\n      <section id="phoneFill"', 'suivie.html'),
                             (b'// The regular CRM, Tracking pages', b'\n        // Separate screen: no settings poll', 'suivie.js')):
         prefix, _, suffix = section(expected, start, end)
         expected = prefix + (SRC / src).read_bytes() + suffix
     require(data[PAIR[1]] == expected)
+    # Same CRM binding, under-lock reread/write/verification, CLI entry,
+    # owner authorisation and individual repair. No reset of existing state.
+    for first, last in ((b'function pv_sv_commit(', b'function pv_sv_step('),
+                        (b'function pv_sv_one_plan(', b'function pv_sv_service(')):
+        require(section(old_reader, first, last)[1] == section(reader, first, last)[1])
     require(hashlib.sha256(key).hexdigest().encode() in old)
     for buf in data.values():
         require(not any(s in buf for s in (key, b'preview-owner-code-only', b'.demo-carrier', b'__PV_SYNC__', b'__PV_SEAL_KEY__')))
@@ -58,10 +63,9 @@ def package(build, before, previous, previous_admin, owner, output):
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--build', type=Path, default=ROOT / 'crm-digylog-routing.zip')
-    ap.add_argument('--before', type=Path, required=True, help='Private full v3.6.2 build; never uploaded')
-    ap.add_argument('--previous', type=Path, default=ROOT / 'downloads/Paraveda-CRM-Suivie-Livree-v3.6.2.zip')
-    ap.add_argument('--previous-admin', type=Path, default=ROOT / 'downloads/Paraveda-CRM-Suivie-25-v3.6.1.zip')
+    ap.add_argument('--before', type=Path, required=True, help='Private full v3.6.3 build; never uploaded')
+    ap.add_argument('--previous', type=Path, default=ROOT / 'downloads/Paraveda-CRM-Suivie-Verification-v3.6.3.zip')
     ap.add_argument('--owner-code-file', type=Path, default=ROOT / 'crm-digylog-routing.zip.owner')
-    ap.add_argument('--output', type=Path, default=ROOT / 'downloads/Paraveda-CRM-Suivie-Verification-v3.6.3.zip')
+    ap.add_argument('--output', type=Path, default=ROOT / 'downloads/Paraveda-CRM-Suivie-Cron-v3.6.4.zip')
     opts = ap.parse_args()
-    package(opts.build, opts.before, opts.previous, opts.previous_admin, opts.owner_code_file, opts.output)
+    package(opts.build, opts.before, opts.previous, opts.owner_code_file, opts.output)

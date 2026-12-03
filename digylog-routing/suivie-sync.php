@@ -3,11 +3,20 @@
  * retired delivery/phone auto guard, webhook, price migrations or generic POST.
  * Browser and local scheduler share a single worker lock, cooldown and cursor. */
 const PV_SV_SCOPE='all-tracked-final-v1';
-const PV_SV_READER='3.6.3';
+const PV_SV_READER='3.6.4';
 const PV_SV_PER_MINUTE=25; // eligible parcels actually checked, not writes or HTTP requests
 const PV_SV_GROUP=5;       // checkpoint between groups; never fan out over the backlog
 function pv_sv_minute() { return intdiv(time(),60)*60; }
 function pv_sv_pace($c) { return $c['pace'] ?? ['minute'=>0,'checked'=>0,'written'=>0]; }
+// Counts successful *CLI* checkpoints, not manual repairs, page steps,
+// distinct shipments or the carrier's sales/delivery totals for that day.
+function pv_sv_cron_today($c) {
+  $day=(new DateTimeImmutable('@'.time()))->setTimezone(new DateTimeZone('Africa/Casablanca'))->format('Y-m-d');
+  $old=$c['cronToday'] ?? []; if (($old['day'] ?? '')!==$day) $old=[];
+  $out=['day'=>$day];
+  foreach (['checked','delivered','returned','lastWriteAt'] as $k) $out[$k]=(int)($old[$k] ?? 0);
+  return $out;
+}
 function pv_sv_room($c,$minute=null) {
   $p=pv_sv_pace($c); return PV_SV_PER_MINUTE-($p['minute']>=($minute ?? pv_sv_minute())?$p['checked']:0);
 }
@@ -58,7 +67,7 @@ function pv_sv_public($c,$coverage) {
     'enabled'=>$c['enabled'],'revision'=>$c['revision'],'hasToken'=>pv_sv_token($c)!=='',
     'coverage'=>$coverage,'counts'=>$c['counts'] ?? pv_sv_counts(),'completed'=>$c['completed'] ?? 0,
     'lastAt'=>$c['lastAt'] ?? 0,'cronAt'=>$c['cronAt'] ?? 0,'cronRecent'=>pv_sv_cron_recent($c),'issue'=>$c['issue'] ?? '',
-    'pace'=>['target'=>PV_SV_PER_MINUTE]+pv_sv_pace($c),
+    'pace'=>['target'=>PV_SV_PER_MINUTE]+pv_sv_pace($c),'cronToday'=>pv_sv_cron_today($c),
     'held'=>!empty($c['held']),'retry'=>max(0,(int)($c['next'] ?? 0)-time()),
     'command'=>'php '.$quote(__FILE__).' --digylog-suivie '.$quote($root ?: __DIR__)];
 }
@@ -129,7 +138,7 @@ function pv_sv_select($admin,&$c) {
 }
 function pv_sv_probe($batch,$token) {
   if ($batch) {
-    list($err,)=pv_sv_histories(array_map('strval',array_keys($batch)),$token);
+    list($err,)=pv_sv_histories([(string)array_key_first($batch)],$token);
     if (!in_array($err,['carrier-not-found','batch-large'],true)) return $err;
   }
   // No history for the sample yet: verify the account's read-only directory.
@@ -209,6 +218,10 @@ function pv_sv_step($s,$c,$admin,$coverage,$batch,$last,$cli,$until) {
   if ($cli) { $c['readerAt']=$c['cronAt']=time(); $c['cronBuild']=PV_SV_READER; }
   $token=pv_sv_token($c);
   if ($token==='' || !hash_equals($c['keyHash'],hash('sha256',$token))) return pv_sv_backoff($s,$c,$coverage,'key-changed');
+  // Don't get permanently stuck replaying five pairs of reads when the
+  // seller repeatedly rate-limits that checkpoint. Backoff is already over;
+  // retry a smaller prefix, still under the SAME automatic minute allowance.
+  if (($c['issue'] ?? '')==='carrier-busy' && ($c['failures'] ?? 0)>=2) $room=min($room,$c['failures']===2?2:1);
   if (count($batch)>$room) { $batch=array_slice($batch,0,$room,true); $last=false; }
   $results=[]; $err='';
   if ($batch) list($err,$results)=pv_sv_resolve($batch,$c['seen'],$token,$until);
@@ -233,6 +246,12 @@ function pv_sv_step($s,$c,$admin,$coverage,$batch,$last,$cli,$until) {
     if ($p['minute']<$minute) $p=['minute'=>$minute,'checked'=>0,'written'=>0];
     $p['checked']+=count($results); $p['written']+=$counts['delivered']+$counts['returned']-$written;
     $c['pace']=$p;
+    if ($cli) {
+      $day=pv_sv_cron_today($c); $day['checked']+=count($results);
+      foreach (['delivered','returned'] as $k) $day[$k]+=$counts[$k]-$before[$k];
+      if ($counts['delivered']+$counts['returned']>$written) $day['lastWriteAt']=time();
+      $c['cronToday']=$day;
+    }
   }
   $c['counts']=$counts; $c['issue']=''; $c['held']=false; $c['failures']=0; $c['lastAt']=time();
   $c['cursor']=$last?'':(string)array_key_last($results);
@@ -342,7 +361,8 @@ function pv_sv_service($op,$admin,$b=[],$cli=false,$until=null) {
       if ((pv_route_user(crm_read_raw_fresh(),$admin)['role'] ?? '')!=='admin') return pv_sv_fail('admin-required',403);
       $keyHash=hash('sha256',$token); $seen=($c['keyHash'] ?? '')===$keyHash?$c['seen']:[];
       $own=$input!=='' || !empty($c['ownKey']); $env=!$own && trim((string)getenv('DIGYLOG_API_TOKEN'))!=='';
-      $c=['enabled'=>true,'oneAt'=>$c['oneAt'] ?? 0,'pace'=>pv_sv_pace($c),'scope'=>PV_SV_SCOPE,'keyHash'=>$keyHash,'ownKey'=>$own,'webEnv'=>$env,'apiToken'=>$own||$env?$token:'',
+      $day=pv_sv_cron_today(($c['keyHash'] ?? '')===$keyHash?$c:[]);
+      $c=['enabled'=>true,'cronToday'=>$day,'oneAt'=>$c['oneAt'] ?? 0,'pace'=>pv_sv_pace($c),'scope'=>PV_SV_SCOPE,'keyHash'=>$keyHash,'ownKey'=>$own,'webEnv'=>$env,'apiToken'=>$own||$env?$token:'',
         'cursor'=>'','counts'=>pv_sv_counts(),'seen'=>$seen,'next'=>0];
     } elseif ($op==='pause' && $c['revision']!=='') { $c['enabled']=false; }
     else return pv_sv_fail('suivie-input',422);

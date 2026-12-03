@@ -294,13 +294,14 @@ test('Suivie on a phone: owner reuses the existing Jeton; the automatic sweep ch
   const n=read('.demo-suivie-calls.json');await p.clock.install();await p.locator('#svRefresh').click();await p.locator('#svPace').getByText(/غير كتعرض النتيجة/).waitFor();
   const watch=p.waitForResponse(r=>r.url().includes('suivie=1') && r.request().postDataJSON()?.op==='view');await p.clock.fastForward(15100);await watch;
   assert.deepEqual(ops().slice(-2).map(x=>x.op),['view','view']);assert.deepEqual(read('.demo-suivie-calls.json'),n);
+  const daily=await p.locator('#svDaily').innerText();assert.match(daily,/Cron اليوم.*0 فحوصات آلية.*تبدّل لـLivrée: 0/); // earlier writes were web steps, not CLI
   // Viewer/observer/typing a number can't reconcile a row. Only the owner's
   // explicit request can check it out of cursor order while Cron is recent.
-  await p.locator('#svBuild').getByText(/3\.6\.3/).waitFor();const routes=read('.demo-carrier.json');
+  await p.locator('#svBuild').getByText(/3\.6\.4/).waitFor();const routes=read('.demo-carrier.json');
   routes['/historics?trackings=C-789']=[200,{'C-789':[{type:'Changement Status','new value':'Livrée *',date:'2026-12-02T10:02:09+00:00'}]}];put('.demo-carrier.json',routes);
   await p.locator('#svTracking').fill('C-789');await p.locator('#svOne').click();await p.locator('#svOneResult').getByText(/دخل كود المالك/).waitFor();assert.deepEqual(read('.demo-suivie-calls.json'),n);
   await p.locator('#svOwner').fill('preview-owner-code-only');await p.locator('#svOne').click();await p.locator('#svOneResult').getByText(/saved \/ history/).waitFor();
-  let proof=await p.locator('#svOneResult').innerText();assert.match(proof,/C-789/);assert.match(proof,/Expédier vers.*Livrée/);assert.match(proof,/2026-12-02T10:02:09Z/);assert.equal(await p.locator('#svOwner').inputValue(),'');assert.equal(ops().filter(x=>x.op==='one').length,1);
+  let proof=await p.locator('#svOneResult').innerText();assert.match(proof,/C-789/);assert.match(proof,/Expédier vers.*Livrée/);assert.match(proof,/2026-12-02T10:02:09Z/);assert.equal(await p.locator('#svOwner').inputValue(),'');assert.equal(ops().filter(x=>x.op==='one').length,1);assert.equal(await p.locator('#svDaily').innerText(),daily);
   const remote=read('crm_data.json')[orderKey].d;assert.equal(remote.find(o=>o.tracking==='C-789').livraison,'Livrée');
   await p.locator('#svRefresh').click();await p.locator('#svRefresh:not([disabled])').waitFor();assert.equal(await p.locator('#svOneResult').innerText(),proof);assert.equal(await p.evaluate(()=>document.body.scrollWidth>innerWidth+1),false);
   await p.getByRole('link',{name:'الرجوع للـCRM'}).click();for(const [tr,v] of [['A-123','Livrée'],['B-456','Retour'],['C-789','Livrée']]){

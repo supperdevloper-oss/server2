@@ -258,7 +258,7 @@ function pv_sv_histories($codes,$token,$until=null,$lookup=null) {
   $r=pv_sv_get('/historics?trackings='.implode(',',array_map('rawurlencode',$codes)),$token,$until);
   return pv_sv_history_reply($codes,$r,$lookup);
 }
-function pv_sv_history_reply($codes,$r,$lookup=null) {
+function pv_sv_history_reply($codes,$r,$lookup=null,$exact=false) {
   if (($err=pv_sv_error($r))!=='') return [$err,[]];
   $j=pv_sv_json($r[1]); if ($j===null) return ['carrier-response',[]];
   if (array_key_exists(0,$j)) return ['carrier-response',[]]; // a list index isn't a numeric parcel code
@@ -272,6 +272,7 @@ function pv_sv_history_reply($codes,$r,$lookup=null) {
   // Unexpected nonempty envelope is not proof that a whole batch is absent.
   if ($j && !$out) {
     foreach ($j as $k=>$events) if (pv_sv_code((string)$k)==='' || !is_array($events) || ($events && !isset($events[0]))) return ['carrier-response',[]];
+    if ($exact) return ['',[$codes[0]=>['?',0,'why'=>'wrong-parcel']]];
     return ['carrier-not-found',[]]; // different parcel(s); isolate, never apply
   }
   return ['', $out];
@@ -279,7 +280,7 @@ function pv_sv_history_reply($codes,$r,$lookup=null) {
 // Read a card as an observation BEFORE comparing clocks. Keep only typed,
 // non-identifying facts, never carrier payloads, names, addresses or tokens.
 function pv_sv_card($tr,$r,$lookup,$h,$prev) {
-  $c=['state'=>'?','at'=>0,'echo'=>false,'star'=>false,'why'=>'card-shape','missing'=>false];
+  $c=['state'=>'?','at'=>0,'end'=>0,'echo'=>false,'star'=>false,'why'=>'card-shape','missing'=>false];
   $err=pv_sv_error($r);
   if ($r[0]===403 || in_array($err,['carrier-not-found','batch-large'],true)) {
     $c['why']=$r[0]===403?'card-denied':($err==='batch-large'?'batch-large':'card-missing'); $c['missing']=true; return ['',$c];
@@ -292,7 +293,7 @@ function pv_sv_card($tr,$r,$lookup,$h,$prev) {
   if (!array_intersect_key($o,array_flip(pv_sv_status_fields()))) { $c['why']='card-no-status'; $c['missing']=true; return ['',$c]; }
   $date=$o['updatedAt'] ?? $o['updated_at'] ?? null; $at=pv_sv_when($date);
   if ($date!==null && !$at) { $c['why']='card-date'; return ['',$c]; }
-  $c['at']=$at?$at[0]:0; $c['star']=pv_sv_named_star($o);
+  $c['at']=$at?$at[0]:0; $c['end']=$at?$at[1]:0; $c['star']=pv_sv_named_star($o);
   // Don't fetch an optional directory just to decode a stale custom number
   // or an unidentified card. The tightly bounded star repair needs a NAME.
   $stale=$at && ($at[0]<max($h[1],$prev[1]) || ($h[0]==='other' && $at[0]<=$h[4]));
@@ -347,70 +348,99 @@ function pv_sv_wave_issue($replies,$optional) {
   }
   return $err;
 }
+// The exact timeline is primary, even when a GROUPED history would look
+// perfectly valid. An older /infos timestamp is not the transition clock.
+// The owner action and the unattended worker run this very same decision.
+function pv_sv_decide($h,$prev,$card,$exact,&$why) {
+  $current=pv_sv_current_history($h,$prev);
+  $gate=pv_sv_card_gate($card,$h,$prev);
+  if ($current && pv_sv_terminal($h[0])) {
+    // Check finals too: the card can change before the timeline catches up.
+    // No optional card is not a veto of dated history; a wrong echo is.
+    if ($card['why']==='wrong-parcel') { $why='wrong-parcel'; return ['?',0]; }
+    // A strictly later *identified* card is a later observation. Don't lose
+    // that floor by subsequently accepting a contrary event older than it.
+    if ($gate==='ok' && $card['at']>$h[4]) { $why='card'; return [$card['state'],$card['at']]; }
+    if (in_array($card['why'],['card-missing','card-no-status','card-denied','batch-large','carrier-unavailable'],true) ||
+        $card['state']===$h[0] || ($card['end']>0 && $card['end']<$h[1])) {
+      $why='history'; return $h;
+    }
+    // A contrary card must be unambiguously newer (including date-only
+    // intervals) AND echo this parcel to overrule its final event.
+    if ($gate!=='ok') { $why=$gate; return ['?',0]; }
+  }
+  if ($gate==='ok') { $why='card'; return [$card['state'],$card['at'] ?: max($h[1],$prev[1])]; }
+  if ($exact && pv_sv_star_agrees($h,$prev,$card)) { $why='star-agreement'; return $h; }
+  if ($current && $h[0]==='other') { $why='history-nonterminal'; return $h; }
+  $why=$gate;
+  if ($prev[1]>$h[1] && $prev[1]>$card['at']) $why='watermark-newer';
+  elseif ($h[1]>0 && $prev[1]===$h[1] && $prev[0]!==$h[0]) $why='watermark-tie';
+  return ['?',0];
+}
 function pv_sv_resolve($batch,$seen,$token,$until,$trace=null) {
-  $codes=array_map('strval',array_keys($batch)); $done=[]; $transient=0; $bulk=count($codes)>1;
+  $codes=array_map('strval',array_keys($batch)); $done=[]; $failed=[]; $backstop=null;
   $dirIssue=''; $directory=null;
   $lookup=static function($id)use($token,$until,&$dirIssue,&$directory){
     if ($directory===null) $directory=pv_sv_directory($token,$until);
     $dirIssue=$directory[0]; return $directory[1]===null?'?':($directory[1][$id] ?? null);
   };
-  list($err,$history)=pv_sv_histories($codes,$token,$until,$lookup);
-  if ($dirIssue!=='') return [$dirIssue,[]];
-  $absent=['batch-large','carrier-not-found'];
-  if ($err!=='' && !in_array($err,$absent,true)) return [$err,[]];
+  // A local deadline may commit a completed prefix only. If not even one
+  // parcel in the prefix was readable, retry rather than spending its quota.
+  $prefix=static function()use(&$done,&$failed){return array_diff_key($done,$failed)?$done:[];};
   foreach (array_chunk($codes,pv_sv_width()) as $wave) {
-    $infos=[]; $single=[]; $states=[]; $cards=[]; $after=[]; $failed=[];
+    $paths=[]; $states=[]; $history=[]; $infos=[]; $missing=[];
     foreach ($wave as $tr) {
-      $h=$history[$tr] ?? ['?',0,'why'=>'history-missing']; $prev=$seen[$tr] ?? ['',0]; $current=pv_sv_current_history($h,$prev);
-      if ($current && $h[0]==='other') $after[$tr]=$h[4];
-      if (!$current || isset($after[$tr])) { $infos[$tr]='/order/'.rawurlencode($tr).'/infos'; }
-      $states[$tr]=$h;
-      if ($trace) { $trace->history=pv_sv_point($h); $trace->historyReason=$h[0]==='?'?($h['why'] ?? 'history-status'):'ok'; if ($current && !isset($after[$tr])) $trace->decision='history'; }
+      $paths[$tr]='/historics?trackings='.rawurlencode($tr);
+      $states[$tr]=['?',0]; // cursor order, never cURL completion order
     }
-    $replies=pv_sv_gets($infos,$token,$until);
-    if (($err=pv_sv_wave_issue($replies,true))!=='') return [$err,$transient<count($done)?$done:[]];
+    $replies=pv_sv_gets($paths,$token,$until);
+    if (($err=pv_sv_wave_issue($replies,false))!=='') return [$err,$prefix()];
+    foreach ($wave as $tr) {
+      list($err,$one)=pv_sv_history_reply([$tr],$replies[$tr],$lookup,true);
+      if ($dirIssue!=='') return [$dirIssue,$prefix()];
+      if ($err!=='' && !in_array($err,['carrier-not-found','batch-large'],true)) {
+        $failed[$tr]=$err; continue; // a bad parcel response is not a carrier state
+      }
+      $h=$one[$tr] ?? ['?',0,'why'=>$err==='batch-large'?'batch-large':'history-missing']; $history[$tr]=$h;
+      if ($trace) { $trace->history=pv_sv_point($h); $trace->historyReason=$h[0]==='?'?($h['why'] ?? 'history-status'):'ok'; }
+      // No permanent fast path even for a previously final cell: either
+      // exact endpoint may be the first to show a subsequent transition.
+      $infos[$tr]='/order/'.rawurlencode($tr).'/infos';
+    }
+    unset($replies); $replies=pv_sv_gets($infos,$token,$until);
+    if (($err=pv_sv_wave_issue($replies,true))!=='') return [$err,$prefix()];
     foreach ($infos as $tr=>$_) {
-      $h=$states[$tr]; $prev=$seen[$tr] ?? ['',0];
-      list($err,$card)=pv_sv_card((string)$tr,$replies[$tr],$lookup,$h,$prev); $cards[$tr]=$card;
-      if ($dirIssue!=='') return [$dirIssue,$done];
-      $gate=pv_sv_card_gate($card,$h,$prev);
-      if ($trace) { $trace->card=['state'=>$card['state'],'at'=>$card['at'],'echo'=>$card['echo']]; $trace->cardReason=$gate; }
-      if ($err!=='' && $err!=='carrier-unavailable') return [$err,$done];
-      if ($gate==='ok') {
-        $states[$tr]=[$card['state'],$card['at'] ?: max($h[1],$prev[1])]; if ($trace) $trace->decision='card'; continue;
-      }
-      if (!isset($after[$tr])) $states[$tr]=['?',0];
-      if ($err!=='' && !isset($after[$tr])) $failed[$tr]=true;
+      $h=$history[$tr]; $prev=$seen[$tr] ?? ['',0];
+      list($err,$card)=pv_sv_card((string)$tr,$replies[$tr],$lookup,$h,$prev);
+      if ($dirIssue!=='') return [$dirIssue,$prefix()];
+      $r=pv_sv_decide($h,$prev,$card,true,$why); $states[$tr]=$r;
       if ($trace) {
-        $trace->decision=$gate;
-        if (isset($after[$tr])) $trace->decision='history-nonterminal';
-        elseif ($prev[1]>$h[1] && $prev[1]>$card['at']) $trace->decision='watermark-newer';
-        elseif ($h[1]>0 && $h[1]===$prev[1] && $h[0]!==$prev[0]) $trace->decision='watermark-tie';
+        $trace->card=['state'=>$card['state'],'at'=>$card['at'],'echo'=>$card['echo']];
+        $trace->cardReason=pv_sv_card_gate($card,$h,$prev); $trace->decision=$why;
       }
-      // Same two sources for a one-row check and the automatic sweep. If
-      // bulk history is truncated, never let an older /infos date either
-      // mark it delivered OR silently mask the newer keyed delivery event.
-      $mayRepair=pv_sv_terminal($card['state']) && in_array($gate,['card-clock','card-no-echo'],true) &&
-        (!isset($history[$tr]) || ($h[0]!=='?' && ($h[0]==='other' || $h[0]===$card['state'])));
-      if (!$bulk && pv_sv_star_agrees($h,$prev,$card)) { $states[$tr]=$h; if ($trace) $trace->decision='star-agreement'; }
-      elseif ($bulk && ($mayRepair || (!isset($history[$tr]) && ($card['missing'] || $err!=='')))) $single[$tr]='/historics?trackings='.rawurlencode((string)$tr);
+      if ($err!=='' && $r[0]==='?') $failed[$tr]=$err;
+      // Some accounts return history ONLY for a group. Preserve that path
+      // as a bounded last resort, never instead of looking at an existing
+      // single-key timeline, nor after a contradictory/malformed reply.
+      if (count($codes)>1 && ($h['why'] ?? '')==='history-missing' && !pv_sv_terminal($r[0]) &&
+          ($card['missing'] || ($card['why']==='ok' && $card['state']==='other'))) $missing[$tr]=$card;
     }
-    unset($replies); $replies=pv_sv_gets($single,$token,$until);
-    if (($err=pv_sv_wave_issue($replies,false))!=='') return [$err,$transient<count($done)?$done:[]];
-    foreach ($single as $tr=>$_) {
-      list($err,$one)=pv_sv_history_reply([(string)$tr],$replies[$tr],$lookup);
-      if ($dirIssue!=='') return [$dirIssue,$done];
-      if ($err==='carrier-unavailable') { if (!isset($after[$tr])) $failed[$tr]=true; continue; }
-      if ($err!=='' && !in_array($err,$absent,true)) return [$err,$done];
-      if (!isset($one[$tr])) continue;
-      $q=$one[$tr]; $h=$history[$tr] ?? ['?',0]; $prev=$seen[$tr] ?? ['',0]; $card=$cards[$tr];
-      // Do not discard contrary newer/tied bulk evidence. A repair of a
-      // nonempty result must match the current card, not just another GET.
-      if ($q[1]<$h[1] || ($h[0]!==$q[0] && $q[1]<=($h[4] ?? $h[1])) ||
-          ($card['state']!=='?' && $card['state']!==$q[0])) continue;
-      if (pv_sv_current_history($q,$prev) || pv_sv_star_agrees($q,$prev,$card)) { $states[$tr]=$q; unset($failed[$tr]); }
+    unset($replies);
+    if ($missing) {
+      // At most one additional GET per checkpoint (also on a serial host).
+      // Parse just the keys that need it, not unrelated custom status IDs.
+      if ($backstop===null) $backstop=pv_sv_get('/historics?trackings='.implode(',',array_map('rawurlencode',$codes)),$token,$until);
+      if (($err=pv_sv_wave_issue([$backstop],false))!=='') return [$err,$prefix()];
+      list($err,$group)=pv_sv_history_reply(array_map('strval',array_keys($missing)),$backstop,$lookup);
+      if ($dirIssue!=='') return [$dirIssue,$prefix()];
+      foreach ($missing as $tr=>$card) {
+        if (isset($group[$tr])) $states[$tr]=pv_sv_decide($group[$tr],$seen[$tr] ?? ['',0],$card,false,$why);
+        elseif ($err!=='' && !in_array($err,['batch-large','carrier-not-found'],true) && $states[$tr][0]==='?') $failed[$tr]=$err;
+      }
     }
-    unset($replies); $transient+=count($failed); $done+=$states;
+    $done+=$states;
   }
-  return $transient===count($codes)?['carrier-unavailable',[]]:['',$done];
+  // Respect account-wide outages. Isolate an individual unreadable parcel;
+  // its cell/mark stay untouched and the next automatic sweep revisits it.
+  return count($failed)===count($codes)?[reset($failed),[]]:['',$done];
 }
