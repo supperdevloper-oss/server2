@@ -309,3 +309,31 @@ test('Suivie on a phone: owner reuses the existing Jeton; the automatic sweep ch
   }
   assert.deepEqual(read('crm_data.json')[orderKey].d.map(o=>o.tracking),['A-123','B-456','C-789','']);assert.equal(php.fileExists('/demo/.demo-attempts.json'),false);assert.equal(php.fileExists('/demo/.pv-digylog-config.php'),false);assert.deepEqual(outside,[]);assert.deepEqual(errors,[]);
 });
+
+test('v3.8 Work Team and actual agent login share Tracking: admin save syncs to a locked phone card, click reads that parcel without any new write or dispatch',async t=>{
+  const {createDemo}=await import('../preview/runtime.mjs');const {php,files}=await createDemo();
+  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined});t.after(async()=>{await browser.close();php.exit()});
+  const read=n=>JSON.parse(php.readFileAsText('/demo/'+n)),put=(n,v)=>php.writeFile('/demo/'+n,JSON.stringify(v));
+  const db=read('crm_data.json'),base=db[orderKey].d[0],agent=db.paraveda_users_v1.d[1].agent,id=1796000000000380,code='000-z8';
+  db[orderKey].d=[{...base,id,idCmd:'1',nom:'Own parcel',agent,tracking:'',livraison:'Livrée',waitingExitedDate:base.dateCreation},
+    {...base,id:id+1,idCmd:'1',nom:'Another desk',agent:'Atelier Démo B',tracking:'OTHER-08',livraison:'Livrée',waitingExitedDate:base.dateCreation}];put('crm_data.json',db);
+  const carrier=read('.demo-carrier.json');carrier['/order/000-Z8/infos']=[200,{tracking:'000-Z8',status:'Livrée',location:'Hub Démo'}];
+  carrier['/historics?trackings=000-Z8']=[200,{'000-Z8':[{type:'Status',status:'Livrée',date:'2026-11-29'}]}];put('.demo-carrier.json',carrier);
+  const posts=[],errors=[],outside=[];
+  const phone=await openCrm(browser,php,files,posts,errors,outside,'agent',true);const card=phone.getByRole('group',{name:'Tracking',exact:true});await card.waitFor();
+  assert.equal(await card.innerText(),'Tracking');assert.equal(await phone.getByRole('button',{name:'OTHER-08',exact:true}).count(),0);
+  const admin=await openCrm(browser,php,files,posts,errors,outside,'admin');await admin.getByTitle('TEAM',{exact:true}).click();await admin.getByRole('button',{name:/Work Team/}).click();
+  await admin.getByText(agent,{exact:true}).click();const cell=admin.locator('tbody td[data-field="tracking"]');
+  await cell.getByRole('button',{name:'Ajouter un numéro de tracking'}).click();const editor=cell.getByRole('textbox',{name:'Numéro de tracking'});
+  await editor.fill(code);const saved=admin.waitForResponse(r=>r.request().method()==='POST'&&r.request().postDataJSON().key===orderKey);
+  await editor.press('Enter');assert.equal((await (await saved).json()).ok,true);await cell.getByRole('button',{name:'Modifier le tracking'}).waitFor();
+  // Normal CRM poll, no action on the agent's phone (not even a reload).
+  const link=card.getByRole('button',{name:code,exact:true});await link.waitFor({timeout:16000});
+  const after=read('crm_data.json')[orderKey];assert.deepEqual(after.d.map(o=>[o.id,o.tracking]).sort(),[[id,code],[id+1,'OTHER-08']]);
+  assert.ok(await card.getByRole('button',{name:'Modifier le tracking'}).isDisabled());
+  const status='digylog_order_status';assert.ok(!posts.some(p=>p.action===status));await link.click();
+  const dialog=phone.getByRole('dialog');await dialog.getByText('Hub Démo',{exact:true}).waitFor();await dialog.getByRole('button',{name:'Fermer le suivi'}).click();
+  assert.deepEqual(posts.filter(p=>p.action===status),[{action:status,orderId:id,tracking:code}]);assert.deepEqual(read('crm_data.json')[orderKey],after);
+  assert.equal(php.fileExists('/demo/.demo-attempts.json'),false);assert.ok(!posts.some(p=>p.action?.startsWith('digylog_route')));
+  assert.deepEqual(outside,[]);assert.deepEqual(errors,[]);
+});

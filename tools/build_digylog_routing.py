@@ -15,6 +15,7 @@ from build_device_update import device_index
 from build_tracking_converter import phone_worker
 from agent_pages import agent_index
 from build_entry_update import entry_checks
+from agent_tracking import upgraded_grid
 
 SRC = ROOT / 'digylog-routing'
 
@@ -46,7 +47,7 @@ def route_index(html):
                  'if(!eligible.length)return 0;for(const T of eligible)pvRouteChange(T,{...T,agent:owner,_d:0},n);const ids=')
     anchor = 's.jsx("button",{onClick:f,title:"تسجيل الخروج",'
     html = patch(html, anchor, 's.jsx("a",{href:"digylog-admin.html",className:"shrink-0 rounded-lg border border-emerald-300 px-2 py-1 text-xs font-bold text-emerald-800",title:"ربط متاجر الوكيلات",children:"Digylog"}),' + anchor)
-    return entry_checks(agent_index(html))
+    return upgraded_grid(entry_checks(agent_index(html)))
 
 
 def route_intakes(api):

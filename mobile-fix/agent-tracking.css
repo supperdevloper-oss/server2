@@ -1,0 +1,6 @@
+/* Keep the shared blue number and copy glyph; allow a thumb-sized tap in cards. */
+.pv-agent-mobile-track .pv-track-wrap{min-width:0}
+.pv-agent-mobile-track .pv-track-link,.pv-agent-mobile-track .pv-track-edit{min-height:40px}
+.pv-agent-mobile-track .pv-track-edit{min-width:40px}
+.pv-track-wrap button:disabled{opacity:.55;cursor:not-allowed;background:transparent;box-shadow:none}
+.pv-agent-copy-note{position:fixed;bottom:3.25rem;left:50%;transform:translateX(-50%);z-index:50;max-width:90vw;padding:7px 14px;border-radius:8px;background:#0f172a;color:#fff;font-size:12px;font-weight:700;pointer-events:none}

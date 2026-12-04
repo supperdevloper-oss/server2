@@ -864,3 +864,58 @@ test('v3.7.1 pinned DB temporarily blocked: hold the new outbox as well as both 
   await visible(page,'New held edit');await page.waitForFunction(()=>!window.__pvUnsynced());assert.deepEqual(posts,[first,first]);
   assert.deepEqual(JSON.parse(await deviceValue(page,orders)),[row(94)]);
 });
+
+// The new column is a projection of each visible order, not a lookup by the
+// displayed row number, phone, shop or idCmd. Check both sides of the responsive UI.
+for (const desktop of [true,false]) test(`v3.8 agent Tracking ${desktop?'table':'cards'}: selected order only, same blue link and copy, no write permission`,async ctx=>{
+  const me=desktop?agent:{...agent,id:31,username:'other-desk',agent:'Demo B'};
+  const other=desktop?'Demo B':agent.agent;
+  const rows=Array.from({length:54},(_,i)=>row(i+1,{idCmd:'1',agent:me.agent,tracking:i===1?' 001-mR ':i===2?'–':i===3?'DRAFT-04':'',_d:i===3?1:0,livraison:i===1?'Livrée':''}));
+  rows.push(row(91,{agent:other,tracking:'NOT-MINE'}),row(92,{agent:me.agent,tracking:'REMOVED',_del:1}));
+  const accounts=desktop?[admin,agent]:[admin,agent,me];const action='digylog_order_status';
+  const {page,writes,db}=await site(ctx,{desktop,rows,accounts,onWrite:p=>p.action===action?{json:{ok:true,order:{tracking:p.tracking.toUpperCase(),status:'Hub test',history:[]}}}:undefined});
+  await login(page,me);await agentRange(page,1,54);
+  const field=page.locator(desktop?'tbody td[data-field="tracking"]':'.pv-agent-mobile-track[data-field="tracking"]');
+  assert.equal(await field.count(),50); // even empty values keep the column/grid aligned
+  if(desktop){
+    const th=await page.locator('thead th').allTextContents();assert.deepEqual(th.slice(th.indexOf('Suivie'),th.indexOf('Suivie')+3),['Suivie','Tracking','UPSEL']);
+    assert.equal(await deskRows(page).first().locator('td').count(),th.length);
+  }
+  await turnAgentPage(page);await agentRange(page,2,54);assert.equal(await field.count(),4);
+  const code=field.getByRole('button',{name:'001-mR',exact:true}),cell=field.filter({has:page.getByRole('button',{name:'001-mR',exact:true})});
+  assert.equal(await field.getByRole('button',{name:'–',exact:true}).count(),0);
+  assert.equal(await field.last().innerText(),desktop?'':'Tracking');
+  assert.ok(await cell.getByRole('button',{name:'Modifier le tracking'}).isDisabled()); // same pencil as admin, no edit right
+  assert.equal(await field.getByRole('button',{name:'Ajouter un numéro de tracking'}).count(),0);
+  assert.ok(await field.getByRole('button',{name:'DRAFT-04',exact:true}).isDisabled());
+  assert.equal(await code.evaluate(el=>getComputedStyle(el).color),'rgb(7, 92, 201)');
+  assert.equal(await page.getByRole('link',{name:'Digylog',exact:true}).count(),0);
+  const search=page.getByPlaceholder('Rechercher...');await search.fill('not-mine');await page.getByText('Aucune commande pour '+me.agent,{exact:true}).waitFor();
+  await search.fill('001-mr');await agentRange(page,1,1);await code.waitFor();
+  await page.context().grantPermissions(['clipboard-read','clipboard-write']);
+  await cell.getByRole('button',{name:'Copier le tracking'}).click();await page.getByText('تم نسخ رقم التتبع',{exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),'001-mR');assert.ok(!writes.some(p=>p.action===action));
+  await code.click();const dialog=page.getByRole('dialog');await dialog.getByText('Hub test',{exact:true}).waitFor();
+  assert.equal(await dialog.getByRole('heading',{level:2}).innerText(),'001-mR');
+  await dialog.getByRole('button',{name:'تحديث التتبّع'}).click();await dialog.getByText('Hub test',{exact:true}).waitFor();
+  await dialog.getByRole('button',{name:'Fermer le suivi'}).click();
+  assert.deepEqual(writes.filter(p=>p.action),[1,2].map(()=>({action,orderId:2,tracking:'001-mR'})));
+  assert.deepEqual(db[orders].d,rows);assert.ok(!writes.some(p=>p.key===orders));
+});
+
+test('v3.8 agent Tracking: live reassignment dismisses a pending lookup, later server Tracking arrives on the right card',async ctx=>{
+  let next, release;const blocked=new Promise(r=>release=r),action='digylog_order_status';
+  const {page,db,writes}=await site(ctx,{rows:[row(4,{tracking:'OLD-04'}),row(5,{tracking:' — '})],seed:{[session]:agent.id},
+    onRead:()=>next?{json:next,headers:{ETag:'"fresh"'}}:undefined,
+    async onWrite(p){if(p.action===action){await blocked;return {json:{ok:true,order:{tracking:p.tracking,status:'Old parcel result',history:[]}}}}}
+  });
+  const old=page.getByRole('button',{name:'OLD-04',exact:true});await old.waitFor();
+  const dlg=page.getByRole('dialog');
+  try {
+    await old.click();await dlg.getByRole('status').waitFor();
+    next=structuredClone(db);next[orders]={t:t+100,d:[row(4,{agent:'Demo B',tracking:'OLD-04',_u:t+100,_f:{agent:t+100}}),row(5,{tracking:'007-NeW',_u:t+100,_f:{tracking:t+100}})]};
+    await refresh(page);await page.getByRole('button',{name:'007-NeW',exact:true}).waitFor();await dlg.waitFor({state:'detached'});
+  } finally { release(); }
+  assert.equal(await old.count(),0);assert.equal(await page.getByText('Old parcel result',{exact:true}).count(),0);
+  assert.deepEqual(writes.filter(p=>p.action===action),[{action,orderId:4,tracking:'OLD-04'}]);assert.ok(!writes.some(p=>p.key===orders));
+});
