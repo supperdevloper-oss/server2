@@ -2,8 +2,9 @@
   "name": "paraveda-mobile-regression",
   "private": true,
   "scripts": {
+    "test:sheets": "node --test sheets-bridge.test.cjs",
     "test:entry": "node --test --test-name-pattern=v3.7.1 mobile-sync.test.cjs",
-    "test": "node --test mobile-sync.test.cjs routing-ui.test.cjs tracking-import.test.cjs"
+    "test": "node --test mobile-sync.test.cjs routing-ui.test.cjs tracking-import.test.cjs sheets-bridge.test.cjs"
   },
   "devDependencies": {
     "@e965/xlsx": "0.20.3",
