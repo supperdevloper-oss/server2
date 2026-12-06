@@ -1,5 +1,5 @@
 // No production snapshots or backups. Deterministic IDs and relative dates
-// let desktop and phone exercise the same date, pagination and role filters.
+// let desktop and phone exercise the same date, one-page agent list and role filters.
 export function makeFixtures(accounts,showcase=false) {
   const now=Date.now(), day=n=>new Date(now-n*864e5).toLocaleDateString('sv-SE',{timeZone:'Africa/Casablanca'});
   const agents=[accounts[1].agent,'Atelier Démo B'];
@@ -29,8 +29,8 @@ export function makeFixtures(accounts,showcase=false) {
     // are NOT parcel codes. Keep the sender, receipt and phone examples blank.
     for(const o of rows)if(o.tracking)o.idCmd=`CMD-${o.id}`;
     for(const o of rows.slice(0,28).filter(o=>!o.tracking).slice(0,7))o.tracking=`COLIS-${o.id}`;
-    // Three real agent pages (50 + 50 + 3). Older, unsubmitted fixtures keep
-    // the existing 36 published orders and every carrier example unchanged.
+    // More than 100 synthetic agent orders verify one continuous list. Older,
+    // unsubmitted fixtures keep the 36 published orders and carrier examples unchanged.
     for(let i=0;i<75;i++)rows.push({...rows[0],id:2001+i,idCmd:`DRAFT-${i+1}`,nom:`Brouillon Démo ${i+1}`,
       dateCreation:day(14),dateConfirmation:'',statut:'',livraison:'',tracking:'',telephone:'',_d:1});
   }

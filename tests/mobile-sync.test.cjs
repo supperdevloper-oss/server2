@@ -152,19 +152,12 @@ async function login(page, user) {
 }
 
 const agentNav = page => page.getByRole('navigation',{name:'صفحات الطلبيات'});
-const turnAgentPage = (page, label='التالي') => agentNav(page).getByRole('button',{name:label,exact:true}).click();
-async function agentRange(page, number, total) {
-  const nav=agentNav(page), pages=Math.ceil(total/50);
-  await nav.getByText(`${number} / ${pages}`,{exact:true}).waitFor();
-  await nav.getByText(`${(number-1)*50+1}–${Math.min(number*50,total)} من ${total} طلبية`,{exact:true}).waitFor();
-  assert.equal(await nav.getByRole('button',{name:'السابق',exact:true}).isDisabled(),number===1);
-  assert.equal(await nav.getByRole('button',{name:'التالي',exact:true}).isDisabled(),number===pages);
-}
 const deskRows = page => page.locator('table tbody tr');
 const deskNames = page => deskRows(page).locator('td:nth-child(5) input');
 const values = locator => locator.evaluateAll(els=>els.map(el=>el.value));
+const noAgentPages = async page => assert.equal(await agentNav(page).count(),0);
 
-test('cold phone, slow multi-MB GET: no defaults or POSTs; historical agent cards are paged and editable', async t => {
+test('cold phone, slow multi-MB GET: no defaults or POSTs; all agent orders render on one scrollable page', async t => {
   const own = Array.from({length:106}, (_,i) => row(i+1));
   const others = Array.from({length:2400}, (_,i) => row(i+1000, {agent:'Demo B', remarques:'x'.repeat(1350)}));
   let release; const gate = new Promise(r => {release = r;});
@@ -179,30 +172,22 @@ test('cold phone, slow multi-MB GET: no defaults or POSTs; historical agent card
     assert.equal(await page.evaluate(k=>localStorage.getItem(k),orders),null);
   } finally { release(); }
   await login(page,agent);
-  const names=page.getByPlaceholder('Nom & Prénom'), seen=[];
-  for(let p=1;p<=3;p++) {
-    if(p>1) await turnAgentPage(page);
-    await agentRange(page,p,106);
-    for(const button of await agentNav(page).getByRole('button').all()) {
-      const box=await button.boundingBox();assert.ok(box && box.x>=0 && box.x+box.width<=page.viewportSize().width);
-    }
-    assert.equal(await names.count(),p===3?6:50); // mounted forms, not merely visible forms
-    const firstNumber=await names.first().evaluate(el=>el.parentElement.firstElementChild.textContent);
-    assert.equal(firstNumber,String((p-1)*50+1));
-    seen.push(...await values(names));
-  }
-  assert.deepEqual(seen,own.map(r=>r.nom).reverse());
+  await page.getByPlaceholder('Rechercher...').waitFor();
+  const names=page.getByPlaceholder('Nom & Prénom');
+  await page.waitForFunction(total=>document.querySelectorAll('input[placeholder="Nom & Prénom"]').length===total,106);
+  await noAgentPages(page);
+  assert.deepEqual(await values(names),own.map(r=>r.nom).reverse());
   assert.ok(!writes.some(r=>r.key===orders));
   const sent = page.waitForRequest(r => r.method()==='POST' && r.postDataJSON()?.key===orders);
   await names.last().fill('Edited fixture');
-  await turnAgentPage(page,'السابق'); // the input unmounts before the delayed save
   const delta = (await sent).postDataJSON();
   assert.deepEqual(delta.d.map(r=>[r.id,r.nom]),[[1,'Edited fixture']]);
-  await turnAgentPage(page); await visible(page,'Edited fixture');
+  await visible(page,'Edited fixture');
+  assert.equal(await names.count(),106);
   assert.ok(reads.every(r=>r.authenticated));
 });
 
-test('desktop agent: page the filtered sheet, not the store, totals, duplicates or drafts', async ctx=>{
+test('desktop agent: all filtered orders stay in one page on desktop and phone', async ctx=>{
   const own=Array.from({length:124},(_,i)=>{
     const id=i+1;
     return row(id,{dateCreation:id>=64?day:oldDay,telephone:[62,2].includes(id)?'0600000000':'',
@@ -210,80 +195,89 @@ test('desktop agent: page the filtered sheet, not the store, totals, duplicates 
   });
   const {page,writes}=await site(ctx,{desktop:true,rows:[...own,row(600,{agent:'Demo B',tracking:'OFF-PAGE',_d:1}),row(700,{_del:1})],seed:{pv_page_size:0}});
   await login(page,agent); const search=page.getByPlaceholder('Rechercher...');
-  await agentRange(page,1,124);
-  assert.deepEqual(await values(deskNames(page)),own.slice(-50).reverse().map(o=>o.nom));
+  await search.waitFor();await deskRows(page).first().waitFor();await noAgentPages(page);
+  assert.equal(await deskRows(page).count(),124);
+  assert.deepEqual(await values(deskNames(page)),own.slice().reverse().map(o=>o.nom));
   await page.getByText(/CMD: 124 ·/).waitFor();
   await page.getByRole('button',{name:/إرسال للأدمين \(2\)/}).waitFor();
-  await turnAgentPage(page); await agentRange(page,2,124);
-  const first=deskRows(page).first();assert.equal(await first.locator('td').first().textContent(),'51 🔒');
-  assert.equal(await first.getAttribute('class'),'cmd-locked');
-  assert.equal(await deskNames(page).last().inputValue(),'Demo order 25');
-  // Same component and slice when the viewport crosses the table/card breakpoint.
+  // The same complete list stays available at the card breakpoint.
   await page.setViewportSize({width:390,height:844});
   const cards=page.getByPlaceholder('Nom & Prénom'); await cards.first().waitFor();
-  assert.equal(await cards.count(),50);assert.equal(await cards.first().inputValue(),'Demo order 74');
-  assert.equal(await deskRows(page).count(),0);
-  await page.setViewportSize({width:1440,height:900});await first.waitFor();
-  await turnAgentPage(page,'الصفحة الأخيرة');await agentRange(page,3,124);
-  assert.equal(await deskRows(page).count(),24);
-  // Still three pages after this search: must reset even when the old index fits.
-  await search.fill('Batch older');await agentRange(page,1,115);assert.equal(await deskNames(page).first().inputValue(),'Demo order 115');
-  await search.fill('OFF-PAGE');await agentRange(page,1,1);assert.deepEqual(await values(deskNames(page)),['Demo order 2']);
+  assert.equal(await cards.count(),124);assert.equal(await cards.first().inputValue(),'Demo order 124');
+  assert.equal(await deskRows(page).count(),0);await noAgentPages(page);
+  await page.setViewportSize({width:1440,height:900});await deskRows(page).first().waitFor();
+  assert.equal(await deskRows(page).count(),124);await noAgentPages(page);
+
+  // Search, duplicate, and date filters still apply to the complete list.
+  await search.fill('Batch older');
+  await page.waitForFunction(()=>document.querySelectorAll('tbody td:nth-child(5) input').length===115);
+  assert.equal(await deskNames(page).first().inputValue(),'Demo order 115');await noAgentPages(page);
+  await search.fill('OFF-PAGE');await page.waitForFunction(()=>document.querySelectorAll('tbody td:nth-child(5) input').length===1);
+  assert.deepEqual(await values(deskNames(page)),['Demo order 2']);
   await search.fill('No such demo');await page.getByText('Aucune commande pour Demo A',{exact:true}).waitFor();
-  assert.equal(await deskRows(page).count(),0);assert.equal(await agentNav(page).count(),0);
-  await search.fill('');await turnAgentPage(page,'الصفحة الأخيرة');
-  const duplicates=page.getByRole('button',{name:/مكررات: 2/});await duplicates.click();await agentRange(page,1,2);
+  assert.equal(await deskRows(page).count(),0);await noAgentPages(page);
+  await search.fill('');await page.waitForFunction(()=>document.querySelectorAll('tbody td:nth-child(5) input').length===124);
+  const duplicates=page.getByRole('button',{name:/مكررات: 2/});await duplicates.click();
+  await page.waitForFunction(()=>document.querySelectorAll('tbody td:nth-child(5) input').length===2);
   assert.deepEqual(await values(deskNames(page)),['Demo order 62','Demo order 2']);
-  await duplicates.click();await agentRange(page,1,124);await turnAgentPage(page);
+  await duplicates.click();await page.waitForFunction(()=>document.querySelectorAll('tbody td:nth-child(5) input').length===124);
   await page.getByRole('button',{name:/Custom/}).click();await page.locator('#pf').fill(oldDay);await page.locator('#pt').fill(oldDay);
-  await page.getByRole('button',{name:'تطبيق',exact:true}).click();await agentRange(page,1,63);
+  await page.getByRole('button',{name:'تطبيق',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelectorAll('tbody td:nth-child(5) input').length===63);
   assert.equal(await deskNames(page).first().inputValue(),'Demo order 63');
-  await page.getByRole('button',{name:'الكل',exact:true}).click();await agentRange(page,1,124);await turnAgentPage(page);
-  assert.ok(!writes.some(r=>r.key===orders),'page, layout and filter changes never write orders');
+  await page.getByRole('button',{name:'الكل',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelectorAll('tbody td:nth-child(5) input').length===124);
+  await noAgentPages(page);
+  assert.ok(!writes.some(r=>r.key===orders),'layout and filter changes never write orders');
+
   const posted=()=>page.waitForRequest(r=>r.method()==='POST' && r.postDataJSON()?.key===orders);
-  const edited=posted(); await deskNames(page).last().fill('Edited on page two');await turnAgentPage(page,'السابق');
-  assert.deepEqual((await edited).postDataJSON().d.map(o=>[o.id,o.nom]),[[25,'Edited on page two']]);
-  await turnAgentPage(page);await visible(page,'Edited on page two');
-  // Neither draft is on this page. The explicit send command still publishes both.
+  const edited=posted(); await deskNames(page).last().fill('Edited on one page');
+  assert.deepEqual((await edited).postDataJSON().d.map(o=>[o.id,o.nom]),[[1,'Edited on one page']]);
+  await visible(page,'Edited on one page');
+  // Draft publication remains complete and independent of the rendered slice.
   page.on('dialog',dialog=>dialog.accept()); const published=posted();
   await page.getByRole('button',{name:/إرسال للأدمين \(2\)/}).click();
   assert.deepEqual((await published).postDataJSON().d.map(o=>[o.id,Number(o._d)]).sort((a,b)=>a[0]-b[0]),[[2,0],[123,0]]);
 });
 
-test('another agent: a removed last page clamps on sync; regrowth and adding a draft keep all rows reachable', async ctx=>{
+test('another agent: one complete list updates on sync and when a new draft is added', async ctx=>{
   const other={...agent,id:30,username:'another-agent',agent:'Demo B'};
   const own=Array.from({length:101},(_,i)=>row(1001+i,{agent:other.agent}));
   let snapshot;
   const {page,db,writes}=await site(ctx,{desktop:true,accounts:[admin,agent,other],rows:[row(8),...own],
     onRead:()=>snapshot && {json:snapshot,headers:{'X-CRM-Date':day}}});
-  await login(page,other);await agentRange(page,1,101);await turnAgentPage(page,'الصفحة الأخيرة');await agentRange(page,3,101);
-  assert.deepEqual(await values(deskNames(page)),['Demo order 1001']);
+  await login(page,other);await deskRows(page).first().waitFor();await noAgentPages(page);
+  assert.equal(await deskRows(page).count(),101);
+  assert.deepEqual(await values(deskNames(page)),own.slice().reverse().map(o=>o.nom));
   await page.waitForFunction(()=>!window.__pvUnsynced());
   const stamp=Math.max(Date.now(),db[orders].t)+1000;
   snapshot={...db,[orders]:{t:stamp,d:db[orders].d.map(o=>o.id===1001?{...o,_del:1,_u:stamp}:o)}};
-  await refresh(page);await agentRange(page,2,100);assert.equal(await deskRows(page).count(),50);
+  await refresh(page);await page.waitForFunction(()=>document.querySelectorAll('table tbody tr').length===100);
+  assert.equal(await deskNames(page).last().inputValue(),'Demo order 1002');await noAgentPages(page);
   // A real second poll follows completion of the first snapshot's local
   // checkpoint. During that checkpoint the sync guard defers incoming data.
   await page.waitForFunction(()=>!window.__pvUnsynced());
   snapshot[orders]={t:stamp+1,d:[...snapshot[orders].d,row(1102,{agent:other.agent,_u:stamp+1})]};
-  await refresh(page);await agentRange(page,2,101);
-  assert.ok(!writes.some(r=>r.key===orders),'navigation and remote tombstones do not enqueue a save');
+  await refresh(page);await page.waitForFunction(()=>document.querySelectorAll('table tbody tr').length===101);
+  assert.equal(await deskNames(page).first().inputValue(),'Demo order 1102');await noAgentPages(page);
+  assert.ok(!writes.some(r=>r.key===orders),'sync and list display never enqueue a save');
   const sent=page.waitForRequest(r=>r.method()==='POST' && r.postDataJSON()?.key===orders);
-  await page.getByTitle('إضافة طلبية جديدة',{exact:true}).click();await agentRange(page,1,102);
-  assert.equal(await deskNames(page).first().inputValue(),'');assert.equal(await deskRows(page).count(),50);
+  await page.getByTitle('إضافة طلبية جديدة',{exact:true}).click();
+  await page.waitForFunction(()=>document.querySelectorAll('table tbody tr').length===102);
+  const names=deskNames(page);assert.equal(await names.count(),102);assert.ok((await values(names)).includes(''));
   const delta=(await sent).postDataJSON().d;assert.equal(delta.length,1);assert.equal(delta[0]._d,1);assert.equal(delta[0].agent,other.agent);
 });
 
-test('admin Work Team opens each agent at 50; main COMONDES keeps its own 200 preference', async ctx=>{
+test('admin Work Team shows every agent order on one page; main COMONDES keeps its own 200 preference', async ctx=>{
   const a=Array.from({length:56},(_,i)=>row(i+1));
   const b=Array.from({length:51},(_,i)=>row(i+101,{agent:'Demo B',livraison:i===0?'Livrée':''}));
   const {page,writes}=await site(ctx,{desktop:true,rows:[...a,...b],seed:{[session]:admin.id,pv_page_size:200}});
   const mainNames=page.locator('.pv-cmd-table td[data-field="nom"] input');await mainNames.first().waitFor();assert.equal(await mainNames.count(),107);
   await page.getByTitle('TEAM',{exact:true}).click();await page.getByRole('button',{name:/Work Team/}).click();
   for(const [name,group] of [[agent.agent,a],['Demo B',b]]) {
-    await page.getByText(name,{exact:true}).click();await agentRange(page,1,group.length);assert.equal(await deskRows(page).count(),50);
-    await turnAgentPage(page);await agentRange(page,2,group.length);
-    assert.deepEqual(await values(deskNames(page)),group.slice(0,-50).reverse().map(o=>o.nom));
+    await page.getByText(name,{exact:true}).click();await deskRows(page).first().waitFor();await noAgentPages(page);
+    assert.equal(await deskRows(page).count(),group.length);
+    assert.deepEqual(await values(deskNames(page)),group.slice().reverse().map(o=>o.nom));
     assert.equal(await deskRows(page).locator('td[title*="مقفولة"]').count(),0); // admin retains its role
     await page.getByRole('button',{name:/← 👥 Work Team/}).click();
   }
@@ -760,16 +754,17 @@ for (const [reason,fault,desktop,oldNative,oldDB] of [
   assert.equal(await deskRows(page).count(),0);assert.deepEqual(writes,[]);
   await login(page,ghost);await page.getByPlaceholder('اسم المستخدم').waitFor();
   assert.equal(await agentNav(page).count(),0);
-  await login(page,agent);await agentRange(page,1,54);await turnAgentPage(page);await agentRange(page,2,54);
-  const names=desktop?deskNames(page):page.getByPlaceholder('Nom & Prénom');assert.equal(await names.count(),4);
+  await login(page,agent);
+  const names=desktop?deskNames(page):page.getByPlaceholder('Nom & Prénom');
+  await names.first().waitFor();assert.equal(await names.count(),54);await noAgentPages(page);
   const save=page.waitForResponse(r=>r.request().method()==='POST'&&r.request().postDataJSON()?.key===orders);
   await names.last().fill('Saved from regular CRM');await save;await page.waitForFunction(()=>!window.__pvUnsynced());
   assert.ok(await page.evaluate(()=>window.PVDevice.checkpoint()));
   assert.deepEqual(writes.filter(p=>p.key===orders).map(p=>p.d.map(o=>[o.id,o.nom])),[[[1,'Saved from regular CRM']]]);
   assert.equal(db[orders].d.length,55);assert.equal(db[orders].d.find(o=>o.id===1).nom,'Saved from regular CRM');
   // Original DB opens again. A reload must not reelect stale orders/session/intent.
-  await page.evaluate(()=>sessionStorage.setItem('allowDevice','1'));await page.reload();await agentRange(page,1,54);
-  await turnAgentPage(page);await visible(page,'Saved from regular CRM');assert.equal(writeCount,1);
+  await page.evaluate(()=>sessionStorage.setItem('allowDevice','1'));await page.reload();await visible(page,'Saved from regular CRM');
+  assert.equal(await names.count(),54);await noAgentPages(page);assert.equal(writeCount,1);
   for(const [k,v] of Object.entries(seed))if(k!==session)assert.equal(await page.evaluate(k=>window.nativeRead(k),k),JSON.stringify(v));
   assert.equal(await page.evaluate(k=>window.nativeRead(k),session),null,'old standalone sheets cannot inherit the cached administrator');
   for(const [k,v] of Object.entries(oldDB))assert.equal(await deviceValue(page,k),JSON.stringify(v));
@@ -874,14 +869,14 @@ for (const desktop of [true,false]) test(`v3.8 agent Tracking ${desktop?'table':
   rows.push(row(91,{agent:other,tracking:'NOT-MINE'}),row(92,{agent:me.agent,tracking:'REMOVED',_del:1}));
   const accounts=desktop?[admin,agent]:[admin,agent,me];const action='digylog_order_status';
   const {page,writes,db}=await site(ctx,{desktop,rows,accounts,onWrite:p=>p.action===action?{json:{ok:true,order:{tracking:p.tracking.toUpperCase(),status:'Hub test',history:[]}}}:undefined});
-  await login(page,me);await agentRange(page,1,54);
+  await login(page,me);
   const field=page.locator(desktop?'tbody td[data-field="tracking"]':'.pv-agent-mobile-track[data-field="tracking"]');
-  assert.equal(await field.count(),50); // even empty values keep the column/grid aligned
+  await field.first().waitFor();assert.equal(await field.count(),54); // empty cells stay aligned across the full list
+  await noAgentPages(page);
   if(desktop){
     const th=await page.locator('thead th').allTextContents();assert.deepEqual(th.slice(th.indexOf('Suivie'),th.indexOf('Suivie')+3),['Suivie','Tracking','UPSEL']);
     assert.equal(await deskRows(page).first().locator('td').count(),th.length);
   }
-  await turnAgentPage(page);await agentRange(page,2,54);assert.equal(await field.count(),4);
   const code=field.getByRole('button',{name:'001-mR',exact:true}),cell=field.filter({has:page.getByRole('button',{name:'001-mR',exact:true})});
   assert.equal(await field.getByRole('button',{name:'–',exact:true}).count(),0);
   assert.equal(await field.last().innerText(),desktop?'':'Tracking');
@@ -891,7 +886,7 @@ for (const desktop of [true,false]) test(`v3.8 agent Tracking ${desktop?'table':
   assert.equal(await code.evaluate(el=>getComputedStyle(el).color),'rgb(7, 92, 201)');
   assert.equal(await page.getByRole('link',{name:'Digylog',exact:true}).count(),0);
   const search=page.getByPlaceholder('Rechercher...');await search.fill('not-mine');await page.getByText('Aucune commande pour '+me.agent,{exact:true}).waitFor();
-  await search.fill('001-mr');await agentRange(page,1,1);await code.waitFor();
+  await search.fill('001-mr');await code.waitFor();await noAgentPages(page);
   await page.context().grantPermissions(['clipboard-read','clipboard-write']);
   await cell.getByRole('button',{name:'Copier le tracking'}).click();await page.getByText('تم نسخ رقم التتبع',{exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),'001-mR');assert.ok(!writes.some(p=>p.action===action));

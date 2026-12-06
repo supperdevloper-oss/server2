@@ -33,17 +33,10 @@ if(['digylog','tracking','phone','suivie'].includes(view))$('crm').addEventListe
 if(args.get('column')==='tracking')$('crm').addEventListener('load',()=>{
   const doc=$('crm').contentDocument;
   if(!doc?.body)return;
-  const visited=new Set();
   const reveal=()=>{
-    const pager=doc.querySelector('nav[aria-label="صفحات الطلبيات"]');
     // Don't pick a leftover admin cell while the preview signs in as the agent.
-    if(role==='agent'&&!pager)return;
     const cell=role==='agent' ? doc.querySelector('[data-field="tracking"] .pv-track-link:not(:disabled)') : doc.querySelector('.pv-cmd-table td[data-field="tracking"]');
-    if(cell){observer.disconnect();cell.scrollIntoView({block:cell.closest('.pv-agent-mobile-track')?'center':'nearest',inline:'center'});return}
-    // The first 50 demo rows can all be drafts. Use the real pager until a
-    // published example is visible; never generate a parcel to populate a demo.
-    const next=pager?.querySelector('button[aria-label="التالي"]:not(:disabled)');
-    if(role==='agent'&&next&&!visited.has(pager.textContent)){visited.add(pager.textContent);next.click()}
+    if(cell){observer.disconnect();cell.scrollIntoView({block:cell.closest('.pv-agent-mobile-track')?'center':'nearest',inline:'center'})}
   };
   const observer=new MutationObserver(reveal);
   observer.observe(doc.body,{childList:true,subtree:true});reveal();

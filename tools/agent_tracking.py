@@ -7,7 +7,7 @@ def upgraded_grid(html):
     before = 'function PvAdminTrackingCell({value, style, onSave, onCopy, onView}) {'
     main = 'function t_({cancelledOnly:__pvAnn=!1}={}){'
     if any(html.count(anchor) != 1 for anchor in (before, main, editor, end)) or 'usePvAgentTracking(' in html:
-        raise ValueError('Expected the paginated agent editor and matching click-to-track grid; no output written')
+        raise ValueError('Expected the checked agent editor and matching click-to-track grid; no output written')
 
     # Both views use ONE renderer, with the same editor on admin calls only.
     a, b = html.index(before), html.index(main, html.index(before))

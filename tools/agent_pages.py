@@ -1,4 +1,4 @@
-"""Checked index-only upgrade for the installed agent editor, not ADMIN / COMONDES."""
+"""Checked index-only upgrade: render every filtered agent order in one scrollable list."""
 from build_mobile_update import js, replace_exact as patch
 
 
