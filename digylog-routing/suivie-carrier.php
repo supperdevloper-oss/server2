@@ -147,9 +147,16 @@ function pv_sv_value($v,$idField,$lookup) {
   return $lookup ? $lookup($val) : '?';
 }
 function pv_sv_status_fields() { return ['statusName','status_name','statut','status','idStatus','statusId','status_id','id_status']; }
+function pv_sv_status_blank($v) {
+  return $v===null || (is_string($v) && in_array(trim($v),['','-','—','–'],true)) || $v===[];
+}
 function pv_sv_status($r,$event=false,$lookup=null) {
   $states=[]; $ids=[]; $named=false; $unlisted=false;
   $take=function($v,$id)use($lookup,&$states,&$ids,&$named,&$unlisted){
+    // Seller responses commonly include several optional aliases, with the
+    // unused aliases present as null/empty. Empty fields are absence, not a
+    // contradictory status. If every alias is empty the result stays unknown.
+    if (pv_sv_status_blank($v)) return;
     $state=pv_sv_value($v,$id,$lookup);
     if ((is_int($v) || is_string($v)) && pv_sv_id(trim((string)$v))) $ids[trim((string)$v)]=true;
     elseif (!$id && is_string($v) && $state!=='?') $named=true;
@@ -160,6 +167,7 @@ function pv_sv_status($r,$event=false,$lookup=null) {
   foreach ($keys as $k) if (array_key_exists($k,$r)) {
     $v=$r[$k]; $id=in_array($k,['idStatus','statusId','status_id','id_status'],true);
     if (is_array($v) && in_array($k,['status','statut'],true)) {
+      if (pv_sv_status_blank($v)) continue;
       $fields=array_intersect_key($v,array_flip(['name','label','id'])); if (!$fields) return '?';
       foreach ($fields as $field=>$value) $take($value,$field==='id');
     } else $take($v,$id);

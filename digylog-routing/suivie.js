@@ -78,7 +78,7 @@ function pvOpenSuivie(){
       if(isOne||op==='enable'||op==='pause')Object.assign(body,{ownerCode:owner.value.trim(),revision:state.revision});
       if(op==='enable')Object.assign(body,{scope:'all-tracked-final-v1',apiToken:key.value.trim()});
       const r=await fetch('api.php?suivie=1',{method:'POST',cache:'no-store',credentials:'same-origin',headers:{'Content-Type':'application/json','X-Sync-Token':SYNC},body:JSON.stringify(body)});
-      const j=await r.json();if(gone)return;if(j.skipped||j.ok&&(j.suivieVersion!==1||!j.readerVersion||!j.cronToday?.day||!j.pace?.target))throw new Error('هاد الصفحة v3.6.4 ولكن API اللي جاوب ما فيهش تحديث الفحص الآلي. تأكّد أن api.php ديال نفس التحديث فنفس المجلد؛ ما تعاودش التفعيل.');
+      const j=await r.json();if(gone)return;if(j.skipped||j.ok&&(j.suivieVersion!==1||!j.readerVersion||!j.cronToday?.day||!j.pace?.target))throw new Error('هاد الصفحة v3.6.5 ولكن API اللي جاوب ما فيهش تحديث الفحص الآلي. تأكّد أن api.php ديال نفس التحديث فنفس المجلد؛ ما تعاودش التفعيل.');
       if(!r.ok||j.ok!==true)throw new Error(hint(j.err));render(j);
       if(isOne){if(!j.one?.outcome)throw new Error(hint('suivie-input'));showOne(tr,j.one);if(owner.dataset.demo!=='1')owner.value='';}
       else if(op==='enable'||op==='pause'){if(owner.dataset.demo!=='1')owner.value='';key.value='';say(msg,op==='enable'?'تأكّد الاتصال وتفعّلات مزامنة Suivie.':'توقف تحديث Suivie. ما تبدّلاتش إعدادات الإرسال.',true);}

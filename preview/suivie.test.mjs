@@ -41,6 +41,19 @@ test('Suivie reads all periods/statuses by unique saved tracking: writes exactly
   assert.equal(s.txt('digylog_cfg.json'),legacy);assert.equal(s.php.fileExists('/demo/.demo-attempts.json'),false);assert.equal(s.php.fileExists('/demo/.pv-digylog-config.php'),false);
 });
 
+test('blank optional Digylog status aliases do not veto one explicit state; nonempty conflicts and all-empty replies still fail closed',async t=>{
+  const s=await site(t,[row(701,'BLANK-701'),row(702,'CONFLICT-702'),row(703,'EMPTY-703')]);
+  s.history('BLANK-701',[ev('Livrée','2026-11-25',{statusName:null,status_name:'',statut:'   ',status:null,idStatus:null,statusId:'',status_id:'—',id_status:''})]);
+  s.info('BLANK-701',{tracking:'BLANK-701',statusName:'Livrée',status_name:'',statut:null,status:' ',idStatus:null,statusId:'',status_id:'—',id_status:'',updatedAt:'2026-11-26T12:00:00Z'});
+  s.history('CONFLICT-702',[ev('Livrée','2026-11-25',{statusName:'Retour'})]);
+  s.info('CONFLICT-702',{tracking:'CONFLICT-702',statusName:'Livrée',status:'Retour',updatedAt:'2026-11-26T12:00:00Z'});
+  s.history('EMPTY-703',[ev('','2026-11-25',{statusName:null,status_name:'',status:null,idStatus:null})]);
+  s.info('EMPTY-703',{tracking:'EMPTY-703',statusName:null,status_name:'',status:null,idStatus:null,updatedAt:'2026-11-26T12:00:00Z'});
+  s.save();await s.enable();const p=await s.op('step');
+  assert.deepEqual(p.counts,{checked:3,delivered:1,returned:0,same:0,other:0,unverified:2,changedRow:0});
+  assert.deepEqual(s.orders().map(o=>o.livraison),['Livrée','Expédier vers','Expédier vers']);
+});
+
 test('Suivie requires live admin + owner opt-in and verified GET permission, never echoes/saves a rejected jeton or runs a migration, webhook or sender',async t=>{
   const s=await site(t,[row(80,'T-80')]);s.history('T-80',[ev('Livrée')]);s.save();for(const n of ['.city-price-cut-20261028.done','.commission-cut-20261028.done'])s.php.unlink('/demo/'+n);
   const before=s.txt('crm_data.json');const a={action:'digylog_suivie',op:'enable',adminId:9001,scope,revision:'',ownerCode};
@@ -348,14 +361,14 @@ test('blue viewer stays read-only; owner checks the same Tracking now: sealed ma
   const active=await s.enable(),once=()=>s.op('one',{ownerCode,revision:active.revision,tracking:' check-01 '});const at=Date.parse(panelAt)/1000,earlier=Date.parse(cardAt)/1000;
   await seedSeen(s,{[tr]:['other',at,'']});const before=s.txt('crm_data.json'),beforeCalls=s.counts();
   const v=await s.req({action:'digylog_order_status',orderId:851,tracking:tr},H,'/api.php');assert.equal(v.httpStatusCode,200);const {order}=v.json;assert.equal(order.tracking,tr);assert.equal(order.source,'infos');assert.equal(order.status,'Livrée *');assert.equal(order.updatedAt,cardAt);assert.equal(order.history[0].date,panelAt);assert.equal(order.history[0].location,'Livrée au client');assert.equal(s.txt('crm_data.json'),before);
-  const r=await once();assert.equal(r.readerVersion,'3.6.4');assert.equal(r.cronReader,null);assert.deepEqual(r.counts,active.counts);assert.deepEqual(r.pace,active.pace);assert.equal(r.completed,0);assert.equal(r.revision,active.revision);
+  const r=await once();assert.equal(r.readerVersion,'3.6.5');assert.equal(r.cronReader,null);assert.deepEqual(r.counts,active.counts);assert.deepEqual(r.pace,active.pace);assert.equal(r.completed,0);assert.equal(r.revision,active.revision);
   assert.deepEqual(r.one,{at:1800000000,outcome:'saved',before:'Expédier vers',after:'Livrée',viewerKey:'same',previous:{state:'other',at,signed:false},history:{state:'Livrée',at},historyReason:'ok',card:{state:'Livrée',at:earlier,echo:false},cardReason:'card-no-echo',decision:'star-agreement'});
   assert.doesNotMatch(JSON.stringify(r),/private fixture name|CHECK-01|0600000000|fixture-not-a-real-key|owner-code-only|keyHash|Hub fixture/i);
   assert.deepEqual(s.counts(),{history:beforeCalls.history+1,info:1});const persisted=s.read('crm_data.json');assert.deepEqual({...persisted,[K]:JSON.parse(before)[K]},JSON.parse(before));const cell=persisted[K].d[0],orig=JSON.parse(before)[K].d[0];assert.deepEqual(cell,{...orig,livraison:'Livrée',_u:cell._f.livraison,_f:{...orig._f,livraison:cell._f.livraison}});
   const normal=await s.req(null,H,'/api.php','GET');assert.equal(normal.json[K].d[0].livraison,'Livrée','ordinary grid snapshot, not a diagnostic counter');
   const calls=s.counts();assert.equal((await once()).one.outcome,'one-cooldown');assert.deepEqual(s.counts(),calls);s.advance(60);
   const again=await once();assert.equal(again.one.outcome,'already');assert.equal(again.one.after,'Livrée');assert.equal(again.one.previous.at,at,'save the carrier transition clock, not earlier metadata or inspection time');assert.deepEqual(s.read('crm_data.json'),persisted);
-  const tick=await cron(s);assert.equal(tick.cronReader,'3.6.4');assert.equal(tick.pace.checked,1);assert.equal(tick.counts.same,1);assert.equal(tick.pace.written,0);assert.equal(s.php.fileExists('/demo/.demo-attempts.json'),false);
+  const tick=await cron(s);assert.equal(tick.cronReader,'3.6.5');assert.equal(tick.pace.checked,1);assert.equal(tick.counts.same,1);assert.equal(tick.pace.written,0);assert.equal(s.php.fileExists('/demo/.demo-attempts.json'),false);
 });
 
 test('single check explains the actual sweep selector without any carrier read or cross-row write; owner, live admin, revision, allowed inputs and credential guards apply',async t=>{

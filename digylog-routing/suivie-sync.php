@@ -3,7 +3,7 @@
  * retired delivery/phone auto guard, webhook, price migrations or generic POST.
  * Browser and local scheduler share a single worker lock, cooldown and cursor. */
 const PV_SV_SCOPE='all-tracked-final-v1';
-const PV_SV_READER='3.6.4';
+const PV_SV_READER='3.6.5';
 const PV_SV_PER_MINUTE=25; // eligible parcels actually checked, not writes or HTTP requests
 const PV_SV_GROUP=5;       // checkpoint between groups; never fan out over the backlog
 function pv_sv_minute() { return intdiv(time(),60)*60; }
