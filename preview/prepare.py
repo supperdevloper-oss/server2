@@ -14,6 +14,7 @@ from build_mobile_update import ROOT, fix_index, js, replace_exact, replace_sect
 from build_tracking_update import add_tracking
 from build_digylog_view import view_api, view_index
 from build_digylog_routing import route_api, route_index, route_admin
+from returns_suivie import patch_returns_api, patch_returns_page
 
 KEY = 'paraveda-preview-only'
 
@@ -60,7 +61,8 @@ def main():
     # nested sites, backups and screenshots must stay outside the preview).
     with ZipFile(ROOT / 'public_html1.zip') as z:
         read = lambda name: z.read('public_html/' + name)
-        api = sub_once(r"\$SECRET\s*=\s*'[^']*';", "$SECRET = '" + KEY + "';", read('api.php').decode())
+        api = sub_once(r"\$SECRET\s*=\s*'[^']*';", "$SECRET = '" + KEY + "';",
+                       patch_returns_api(read('api.php')).decode())
         # Replace only the outbound HTTP transport in this isolated demo. The
         # private fixture file below exists solely inside the volatile WASM FS.
         # PHP-WASM does not supply the DOCUMENT_ROOT a web SAPI normally sets.
@@ -81,7 +83,10 @@ def main():
             'pv-dark-pages.css','pv-dark-pages-sync.js','zxing-cpp-reader.min.js','zxing_reader.wasm'
         ]}
         for name in ['performance.html','retours.html','quick.html']:
-            assets[name] = sub_once(r"\bTOKEN\s*=\s*'[\da-f]+'", "TOKEN='" + KEY + "'", read(name).decode()).encode()
+            page = read(name)
+            if name == 'retours.html':
+                page = patch_returns_page(page)
+            assets[name] = sub_once(r"\bTOKEN\s*=\s*'[\da-f]+'", "TOKEN='" + KEY + "'", page.decode()).encode()
         # Disable secret entry in the shared demonstration; the owner code and carrier are fictional.
         admin = route_admin(KEY).replace('<h1>','<p class="msg">معاينة فقط: الحساب والمفتاح تجريبيين. ما تدخل حتى سر حقيقي.</p><h1>')
         admin = replace_exact(admin, "$('jeton').disabled = j.envToken;", "$('owner').value='preview-owner-code-only';$('owner').readOnly=true;$('jeton').disabled=true;")
