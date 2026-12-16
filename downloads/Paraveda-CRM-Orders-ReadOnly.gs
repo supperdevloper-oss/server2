@@ -8,15 +8,16 @@
  * - Writes only to a separate, script-owned CRM_COMMANDES_RO tab. Existing tabs
  *   (including CRM_COMMANDES and any IMPORTDATA sheet) are left untouched.
  * - Updates are manual. No time-based trigger/Cron is installed by this file.
- * - The endpoint and token are entered through a password dialog. The token is
- *   kept in the current user's User Properties, not in source, cells, or a URL.
+ * - The API endpoint is fixed to the user-confirmed official URL:
+ *   https://paraveda.store/api.php
+ * - The token is entered through a password dialog and kept in the current
+ *   user's User Properties, never in source, cells, or a URL.
  *
  * Add this as a separate .gs file, run pvROInstallMenu() once, then use the
- * Paraveda CRM · قراءة فقط menu. Confirm the trusted API domain before saving
- * a token. The token disclosed earlier should be rotated before use.
+ * Paraveda CRM · قراءة فقط menu. Rotate the token disclosed earlier before use.
  */
 const PVRO_TAB = 'CRM_COMMANDES_RO';
-const PVRO_URL_PROP = 'pvro_api_url_v1';
+const PVRO_ENDPOINT = 'https://paraveda.store/api.php';
 const PVRO_TOKEN_PROP = 'pvro_api_token_v1';
 const PVRO_OWNED_PROP = 'pvro_owned_orders_tab_v1';
 const PVRO_MAX_ROWS = 50000;
@@ -61,8 +62,6 @@ function pvROOnOpen() {
 }
 
 function pvROConfigure() {
-  const url = PropertiesService.getUserProperties().getProperty(PVRO_URL_PROP) || '';
-  const safeUrl = pvROHtml_(url);
   const html = HtmlService.createHtmlOutput(`<!doctype html>
 <html><head><base target="_top"><meta charset="utf-8">
 <style>
@@ -73,41 +72,39 @@ button{margin-top:16px;padding:10px 16px;border:0;border-radius:7px;background:#
 small{color:#64748b}
 </style></head><body>
 <h3>إعداد قراءة الطلبيات</h3>
-<p>السكريبت كيقرا الطلبيات فقط. تأكد من الدومين الرسمي ديال CRM قبل إدخال التوكن.</p>
-<label for="endpoint">رابط API ديال CRM</label>
-<input id="endpoint" type="url" value="${safeUrl}" placeholder="https://your-trusted-domain.example/api.php" autocomplete="off">
-<label for="token">API token</label>
+<p>الرابط مثبت على الدومين الرسمي اللي أكدتيه؛ السكريبت كيقرا الطلبيات فقط.</p>
+<label for="endpoint">رابط API الرسمي</label>
+<input id="endpoint" type="url" value="${PVRO_ENDPOINT}" readonly>
+<label for="token">API token الجديد</label>
 <input id="token" type="password" autocomplete="new-password" placeholder="دخّلو هنا فقط">
 <small>ما تلصقش التوكن فالشيت أو فملف السكريبت أو فالشات.</small><br>
-<button id="save" onclick="saveAccess()">حفظ الربط</button><div id="msg" role="status"></div>
+<button id="save" onclick="saveAccess()">حفظ التوكن</button><div id="msg" role="status"></div>
 <script>
 function saveAccess(){
   const b=document.getElementById('save'),m=document.getElementById('msg');
   b.disabled=true;m.textContent='كنحفظ الإعدادات…';
   google.script.run.withSuccessHandler(function(){
-    document.getElementById('token').value='';m.textContent='تسجل الربط. شغّل «جبد / حدّث الطلبيات».';b.disabled=false;
+    document.getElementById('token').value='';m.textContent='تسجل التوكن. دابا شغّل «جبد / حدّث الطلبيات».';b.disabled=false;
   }).withFailureHandler(function(){
-    m.textContent='ما تقبلش الإعداد. راجع URL وجرّب من جديد؛ ما تشاركش التوكن.';b.disabled=false;
-  }).pvROStoreAccess(document.getElementById('endpoint').value,document.getElementById('token').value);
+    m.textContent='ما تقبلش التوكن؛ راجعو وجرّب من جديد. ما تشاركوش.';b.disabled=false;
+  }).pvROStoreAccess(document.getElementById('token').value);
 }
 </script></body></html>`).setWidth(470).setHeight(390);
   SpreadsheetApp.getUi().showModalDialog(html, 'إعداد Paraveda CRM');
 }
 
 // Called by the password dialog. The token is never returned to the browser or logged.
-function pvROStoreAccess(endpoint, token) {
-  const url = pvROValidateUrl_(endpoint);
+function pvROStoreAccess(token) {
   const key = String(token || '').trim();
   if (key.length < 16 || key.length > 500 || /[\r\n]/.test(key)) pvROFail_('BAD_TOKEN');
-  PropertiesService.getUserProperties().setProperties({[PVRO_URL_PROP]:url,[PVRO_TOKEN_PROP]:key});
+  PropertiesService.getUserProperties().setProperty(PVRO_TOKEN_PROP, key);
   return {ok:true};
 }
 
 function pvROForgetAccess() {
   const ui = SpreadsheetApp.getUi();
-  if (ui.alert('نسيان الربط', 'غادي نحيد URL والتوكن المحفوظين لهاد الحساب فقط. نكمل؟', ui.ButtonSet.YES_NO) !== ui.Button.YES) return;
-  const p = PropertiesService.getUserProperties();
-  p.deleteProperty(PVRO_URL_PROP);p.deleteProperty(PVRO_TOKEN_PROP);
+  if (ui.alert('نسيان الربط', 'غادي نحيد التوكن المحفوظ لهاد الحساب فقط. نكمل؟', ui.ButtonSet.YES_NO) !== ui.Button.YES) return;
+  PropertiesService.getUserProperties().deleteProperty(PVRO_TOKEN_PROP);
   pvROToast_('PV_ACCESS_REMOVED');
 }
 
@@ -176,14 +173,12 @@ function pvROPullOrders_() {
 }
 
 function pvROFetchOrders_() {
-  const props = PropertiesService.getUserProperties();
-  const endpoint = props.getProperty(PVRO_URL_PROP) || '';
-  const token = props.getProperty(PVRO_TOKEN_PROP) || '';
-  if (!endpoint || !token) pvROFail_('CONFIGURE_ACCESS_FIRST');
+  const token = PropertiesService.getUserProperties().getProperty(PVRO_TOKEN_PROP) || '';
+  if (!token) pvROFail_('CONFIGURE_ACCESS_FIRST');
 
   let response;
   try {
-    response = UrlFetchApp.fetch(endpoint + '?export=orders', {
+    response = UrlFetchApp.fetch(PVRO_ENDPOINT + '?export=orders', {
       method:'get',
       headers:{'Accept':'application/json','X-Sync-Token':token},
       followRedirects:false,
@@ -232,17 +227,6 @@ function pvROEnsureGrid_(sheet, requiredRows, requiredCols) {
   if (maxCols < requiredCols) sheet.insertColumnsAfter(maxCols, requiredCols - maxCols);
 }
 
-function pvROValidateUrl_(value) {
-  const url = String(value || '').trim();
-  const match = /^https:\/\/([A-Za-z0-9.-]+)(?:\/[A-Za-z0-9._~-]+)*\/api\.php$/i.exec(url);
-  if (!match || !/^(?!-)[A-Za-z0-9-]+(?:\.(?!-)[A-Za-z0-9-]+)*$/.test(match[1])) pvROFail_('BAD_ENDPOINT');
-  // The supplied script and the earlier sheet formula named different hosts.
-  // Fail closed to those known domains until the user confirms the official host.
-  const host = match[1].toLowerCase();
-  if (!['paraveda.store','dkhol.xyz'].includes(host)) pvROFail_('UNCONFIRMED_DOMAIN');
-  return url;
-}
-
 function pvROToast_(message) {
   try { SpreadsheetApp.getActiveSpreadsheet().toast(message, 'Paraveda CRM', 6); } catch (_) {}
   Logger.log(message);
@@ -254,8 +238,3 @@ function pvROCode_(err) {
 }
 
 function pvROFail_(code) { throw new Error('PV_' + code); }
-
-function pvROHtml_(value) {
-  return String(value || '').replace(/&/g,'&amp;').replace(/</g,'&lt;')
-    .replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
-}

@@ -13,17 +13,14 @@ function makeHarness({payload, existingRows = 0} = {}) {
   const sheets = new Map();
   const oldOrdersSheet = makeSheet('CRM_COMMANDES');
   sheets.set('CRM_COMMANDES', oldOrdersSheet);
-  const userValues = {
-    pvro_api_url_v1: 'https://paraveda.store/api.php',
-    pvro_api_token_v1: 'fake-test-token-0123456789'
-  };
+  const userValues = {pvro_api_token_v1:'fake-test-token-0123456789'};
   const documentValues = {};
   let spreadsheetReads = 0;
   let createdSheetName = null;
 
   const userProps = {
     getProperty: key => userValues[key] || null,
-    setProperties: values => Object.assign(userValues, values),
+    setProperty: (key, value) => { userValues[key] = String(value); },
     deleteProperty: key => { delete userValues[key]; }
   };
   const docProps = {
@@ -70,7 +67,7 @@ function makeHarness({payload, existingRows = 0} = {}) {
   });
   vm.runInContext(source, context, {filename:'Paraveda-CRM-Orders-ReadOnly.gs'});
 
-  return {context, requests, writes, logs, sheets, oldOrdersSheet, documentValues,
+  return {context, requests, writes, logs, sheets, oldOrdersSheet, documentValues, userValues,
     get spreadsheetReads() { return spreadsheetReads; }, get createdSheetName() { return createdSheetName; }};
 
   function makeSheet(name, lastRow = 0) {
@@ -119,12 +116,15 @@ function expectCode(fn, code) {
   assert.equal(caught.message, `PV_${code}`);
 }
 
-test('accepts only the two known CRM hosts and keeps URL/token in separate channels', () => {
+test('pins requests to the user-confirmed official endpoint and stores only the token', () => {
   const h = makeHarness({payload:{}});
-  assert.equal(h.context.pvROValidateUrl_('https://paraveda.store/api.php'), 'https://paraveda.store/api.php');
-  assert.equal(h.context.pvROValidateUrl_('https://dkhol.xyz/api.php'), 'https://dkhol.xyz/api.php');
-  expectCode(() => h.context.pvROValidateUrl_('https://untrusted.example/api.php'), 'UNCONFIRMED_DOMAIN');
-  expectCode(() => h.context.pvROValidateUrl_('http://paraveda.store/api.php'), 'BAD_ENDPOINT');
+  assert.equal(vm.runInContext('PVRO_ENDPOINT', h.context), 'https://paraveda.store/api.php');
+  assert.equal(source.includes('dkhol.xyz'), false);
+  const token = 'rotated-fake-test-token-0123456789';
+  assert.equal(h.context.pvROStoreAccess(token).ok, true);
+  assert.equal(h.userValues.pvro_api_token_v1, token);
+  assert.equal(h.userValues.pvro_api_url_v1, undefined);
+  expectCode(() => h.context.pvROStoreAccess('short'), 'BAD_TOKEN');
 });
 
 test('rejects an API error before reading or writing any spreadsheet tab', () => {
