@@ -5,179 +5,231 @@ const vm = require('node:vm');
 const path = require('node:path');
 
 const source = fs.readFileSync(path.join(__dirname, '../downloads/Paraveda-CRM-Orders-ReadOnly.gs'), 'utf8');
+const TEST_TOKEN = 'fake-test-token-0123456789';
+const HEADERS = ['date','date','CONFIRMATION','Remarques','ID','Nom& Prénom','Téléphone','Ville','Adress','Qte','Prix','Produit','Suivie'];
+const OLD_FORMULA = `=IMPORTDATA("https://paraveda.store/api.php?export=csv&token=${TEST_TOKEN}&gscheck=1")`;
 
-function makeHarness({payload, existingRows = 0} = {}) {
-  const requests = [];
+function csvRow(values) {
+  return values.map(value => `"${String(value).replace(/"/g, '""')}"`).join(',');
+}
+function csvText(rows) { return rows.map(csvRow).join('\r\n') + '\r\n'; }
+
+function parseCsv(text, delimiter = ',') {
+  const rows = [];
+  let row = [], field = '', quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === '"' && text[i + 1] === '"') { field += '"'; i++; }
+      else if (ch === '"') quoted = false;
+      else field += ch;
+    } else if (ch === '"' && field === '') quoted = true;
+    else if (ch === delimiter) { row.push(field); field = ''; }
+    else if (ch === '\r' && text[i + 1] === '\n') { row.push(field); rows.push(row); row = []; field = ''; i++; }
+    else if (ch === '\n') { row.push(field); rows.push(row); row = []; field = ''; }
+    else field += ch;
+  }
+  if (field !== '' || row.length) { row.push(field); rows.push(row); }
+  return rows;
+}
+
+function makeHarness({status = 200, body = '', contentType = 'text/csv; charset=utf-8', formula = OLD_FORMULA,
+  headers = HEADERS, existingDisplay = {}, token = TEST_TOKEN} = {}) {
   const writes = [];
+  const requests = [];
   const logs = [];
-  const sheets = new Map();
-  const oldOrdersSheet = makeSheet('CRM_COMMANDES');
-  sheets.set('CRM_COMMANDES', oldOrdersSheet);
-  const userValues = {pvro_api_token_v1:'fake-test-token-0123456789'};
-  const documentValues = {};
-  let spreadsheetReads = 0;
-  let createdSheetName = null;
+  const cells = new Map();
+  let a9Formula = formula;
+  let responseStatus = status, responseBody = body, responseContentType = contentType;
+  let maxRows = 1000;
+  let maxColumns = 26;
+  let lastRow = 9;
+  let insertedSheets = 0;
+  let deletedSheets = 0;
 
-  const userProps = {
-    getProperty: key => userValues[key] || null,
-    setProperty: (key, value) => { userValues[key] = String(value); },
-    deleteProperty: key => { delete userValues[key]; }
-  };
-  const docProps = {
-    getProperty: key => documentValues[key] || null,
-    setProperty: (key, value) => { documentValues[key] = String(value); }
-  };
-  const spreadsheet = {
-    getId: () => 'test-spreadsheet',
-    getSheetByName: name => sheets.get(name) || null,
-    insertSheet(name) {
-      createdSheetName = name;
-      const sheet = makeSheet(name);
-      sheets.set(name, sheet);
-      return sheet;
-    },
-    toast() {}
-  };
-
-  if (existingRows > 0) {
-    const owned = makeSheet('CRM_COMMANDES_RO', existingRows + 1);
-    sheets.set('CRM_COMMANDES_RO', owned);
-    documentValues.pvro_owned_orders_tab_v1 = '1';
+  const key = (r, c) => `${r}:${c}`;
+  headers.forEach((value, i) => cells.set(key(8, i + 1), value));
+  for (const [pos, value] of Object.entries(existingDisplay)) {
+    const [r, c] = pos.split(':').map(Number);
+    cells.set(key(r, c), value);
+    lastRow = Math.max(lastRow, r);
   }
 
+  const sheet = {
+    getName: () => 'COMONDES',
+    getSheetId: () => 987,
+    getLastRow: () => lastRow,
+    getMaxRows: () => maxRows,
+    getMaxColumns: () => maxColumns,
+    insertRowsAfter: (_after, count) => { maxRows += count; },
+    insertColumnsAfter: (_after, count) => { maxColumns += count; },
+    getRange(row, col, numRows = 1, numCols = 1) {
+      return {
+        getFormula() { return row === 9 && col === 1 ? a9Formula : ''; },
+        getDisplayValues() {
+          return Array.from({length:numRows}, (_, ri) => Array.from({length:numCols}, (_, ci) => {
+            const rr = row + ri, cc = col + ci;
+            if (rr === 9 && cc === 1 && a9Formula) return '#REF!';
+            const value = cells.get(key(rr, cc));
+            if (value instanceof Date) return value.toISOString().slice(0, 10);
+            return value == null ? '' : String(value);
+          }));
+        },
+        setNumberFormat() { return this; },
+        setValues(values) {
+          const copy = Array.from(values, line => Array.from(line));
+          writes.push({row, col, numRows, numCols, values:copy});
+          copy.forEach((line, ri) => line.forEach((value, ci) => {
+            cells.set(key(row + ri, col + ci), value);
+          }));
+          if (row === 9 && col === 1) a9Formula = '';
+          lastRow = Math.max(lastRow, row + copy.length - 1);
+          return this;
+        }
+      };
+    }
+  };
+
+  const docValues = {};
+  const userValues = {pvro_api_token_v1:token};
+  const docProps = {
+    getProperty: name => Object.prototype.hasOwnProperty.call(docValues, name) ? docValues[name] : null,
+    setProperty: (name, value) => { docValues[name] = String(value); },
+    deleteProperty: name => { delete docValues[name]; }
+  };
+  const userProps = {
+    getProperty: name => userValues[name] || null,
+    setProperty: (name, value) => { userValues[name] = String(value); },
+    deleteProperty: name => { delete userValues[name]; }
+  };
+  const ss = {
+    getId: () => 'test-book',
+    getActiveSheet: () => sheet,
+    getSheets: () => [sheet],
+    getSheetByName: name => name === 'COMONDES' ? sheet : null,
+    getSpreadsheetTimeZone: () => 'Africa/Casablanca',
+    toast() {},
+    insertSheet() { insertedSheets++; throw new Error('the orders script must not add sheets'); },
+    deleteSheet() { deletedSheets++; }
+  };
+  const ui = {ButtonSet:{YES_NO:'YES_NO'}, Button:{YES:'YES'}, alert:()=>'NO',
+    createMenu:() => ({addItem(){return this;},addSeparator(){return this;},addToUi(){}})};
+
   const context = vm.createContext({
-    SpreadsheetApp: {getActiveSpreadsheet: () => { spreadsheetReads++; return spreadsheet; }},
-    PropertiesService: {
-      getUserProperties: () => userProps,
-      getDocumentProperties: () => docProps
-    },
-    UrlFetchApp: {
-      fetch(url, options) {
-        requests.push({url, options});
-        const body = JSON.stringify(payload);
-        return {
-          getResponseCode: () => 200,
-          getHeaders: () => ({'Content-Type':'application/json; charset=utf-8'}),
-          getContentText: () => body
-        };
-      }
-    },
-    LockService: {getDocumentLock: () => ({tryLock: () => true, releaseLock() {}})},
-    Logger: {log: value => logs.push(String(value))}
+    SpreadsheetApp:{getActiveSpreadsheet:()=>ss,getUi:()=>ui,flush(){}},
+    PropertiesService:{getUserProperties:()=>userProps,getDocumentProperties:()=>docProps},
+    UrlFetchApp:{fetch(url, options){
+      requests.push({url, options});
+      return {getResponseCode:()=>responseStatus,getHeaders:()=>({'Content-Type':responseContentType}),getContentText:()=>responseBody};
+    }},
+    LockService:{getDocumentLock:()=>({tryLock:()=>true,releaseLock(){}})},
+    Utilities:{parseCsv,parseDate:(value)=>new Date(value+'T00:00:00Z')},
+    ScriptApp:{EventType:{ON_OPEN:'ON_OPEN'},getProjectTriggers:()=>[],newTrigger:()=>({forSpreadsheet(){return this;},onOpen(){return this;},create(){}})},
+    Logger:{log:value=>logs.push(String(value))}
   });
   vm.runInContext(source, context, {filename:'Paraveda-CRM-Orders-ReadOnly.gs'});
 
-  return {context, requests, writes, logs, sheets, oldOrdersSheet, documentValues, userValues,
-    get spreadsheetReads() { return spreadsheetReads; }, get createdSheetName() { return createdSheetName; }};
-
-  function makeSheet(name, lastRow = 0) {
-    let maxRows = Math.max(100, lastRow);
-    let maxColumns = 27;
-    let frozenRows = 0;
-    const sheetWrites = [];
-    const sheet = {
-      name,
-      sheetWrites,
-      getLastRow: () => lastRow,
-      getMaxRows: () => maxRows,
-      getMaxColumns: () => maxColumns,
-      insertRowsAfter: (_after, howMany) => { maxRows += howMany; },
-      insertColumnsAfter: (_after, howMany) => { maxColumns += howMany; },
-      getFrozenRows: () => frozenRows,
-      setFrozenRows: value => { frozenRows = value; },
-      getRange(row, col, numRows, numCols) {
-        return {
-          setValues(values) {
-            const snapshot = Array.from(values, line => Array.from(line));
-            const call = {sheet:name, row, col, numRows, numCols, values:snapshot};
-            writes.push(call);sheetWrites.push(call);return this;
-          },
-          setNumberFormat() { return this; },
-          setFontWeight() { return this; },
-          setBackground() { return this; },
-          setFontColor() { return this; }
-        };
-      }
-    };
-    return sheet;
-  }
+  return {context, writes, requests, logs, cells, docValues, userValues, sheet,
+    setResponse(next){
+      if (next.status !== undefined) responseStatus = next.status;
+      if (next.body !== undefined) responseBody = next.body;
+      if (next.contentType !== undefined) responseContentType = next.contentType;
+    },
+    get insertedSheets(){return insertedSheets;}, get deletedSheets(){return deletedSheets;},
+    get a9Formula(){return a9Formula;}};
 }
 
-function expectedColumns(context) {
-  return vm.runInContext('Array.from(PVRO_COLUMNS)', context);
-}
-function payloadFor(context, rows) {
-  return {ok:true, t:123456, cols:expectedColumns(context), rows};
-}
 function expectCode(fn, code) {
   let caught;
   try { fn(); } catch (err) { caught = err; }
   assert.ok(caught, `expected PV_${code}`);
   assert.equal(caught.message, `PV_${code}`);
 }
+function selectTarget(h) { assert.equal(h.context.pvROSelectCurrentSheet(), 'COMONDES'); }
 
-test('pins requests to the user-confirmed official endpoint and stores only the token', () => {
-  const h = makeHarness({payload:{}});
-  assert.equal(vm.runInContext('PVRO_ENDPOINT', h.context), 'https://paraveda.store/api.php');
-  assert.equal(source.includes('dkhol.xyz'), false);
-  const token = 'rotated-fake-test-token-0123456789';
-  assert.equal(h.context.pvROStoreAccess(token).ok, true);
-  assert.equal(h.userValues.pvro_api_token_v1, token);
-  assert.equal(h.userValues.pvro_api_url_v1, undefined);
-  expectCode(() => h.context.pvROStoreAccess('short'), 'BAD_TOKEN');
+const row1 = ['2026-09-25','2026-09-26','Confirmé','=1+1','00123','Aicha','\u200b0612345678',
+  'Casablanca','Centre','2','145.50','Produit A','Livrée'];
+
+test('targets the existing A9 sheet, pins the official CSV endpoint, and stores only the replacement token', () => {
+  const h = makeHarness({body:''});
+  assert.equal(vm.runInContext('PVRO_ENDPOINT', h.context), 'https://paraveda.store/api.php?export=csv');
+  selectTarget(h);
+  const newToken = 'rotated-fake-token-for-test-012345';
+  assert.equal(h.context.pvROStoreAccess(newToken).ok, true);
+  assert.equal(h.userValues.pvro_api_token_v1, newToken);
+  assert.equal(h.docValues.pvro_a9_target_sheet_id_v1, '987');
+  assert.equal(JSON.stringify(h.docValues).includes(TEST_TOKEN), false);
+  assert.equal(h.insertedSheets, 0);
 });
 
-test('rejects an API error before reading or writing any spreadsheet tab', () => {
-  const h = makeHarness({payload:{ok:false, err:'token'}});
-  expectCode(() => h.context.pvROPullOrders_(), 'API_REJECTED');
-  assert.equal(h.spreadsheetReads, 0);
+test('refuses to bind an unrelated tab with different A8:M8 headings', () => {
+  const h = makeHarness({headers:['ID','Date','','','','','','','','','','','']});
+  expectCode(() => h.context.pvROSelectCurrentSheet(), 'NOT_THE_ORDERS_TAB');
+  assert.equal(h.docValues.pvro_a9_target_sheet_id_v1, undefined);
   assert.equal(h.writes.length, 0);
-  assert.equal(h.requests.length, 1);
-  assert.equal(h.requests[0].url, 'https://paraveda.store/api.php?export=orders');
+  assert.equal(h.insertedSheets, 0);
+});
+
+test('a 404 does not replace the original A9 formula and never puts the token in the request URL', () => {
+  const h = makeHarness({status:404, body:'<!DOCTYPE html><html><title>404</title></html>'});
+  selectTarget(h);
+  expectCode(() => h.context.pvROPullOrders_(), 'HTTP_404');
+  assert.equal(h.writes.length, 0);
+  assert.equal(h.a9Formula, OLD_FORMULA);
+  assert.equal(h.requests[0].url, 'https://paraveda.store/api.php?export=csv');
   assert.equal(h.requests[0].options.method, 'get');
-  assert.equal(h.requests[0].options.headers['X-Sync-Token'], 'fake-test-token-0123456789');
-  assert.equal(h.requests[0].url.includes('fake-test-token'), false);
+  assert.equal(h.requests[0].options.headers['X-Sync-Token'], TEST_TOKEN);
+  assert.equal(h.requests[0].url.includes(TEST_TOKEN), false);
+  assert.equal(h.insertedSheets, 0);
 });
 
-test('rejects empty order snapshots and preserves the last managed sheet content', () => {
-  const seed = makeHarness({payload:{ok:true, t:123, cols:[], rows:[]}});
-  const empty = {ok:true, t:123, cols:expectedColumns(seed.context), rows:[]};
-  const h = makeHarness({payload:empty, existingRows:12});
-  expectCode(() => h.context.pvROPullOrders_(), 'BAD_OR_EMPTY_ROWS_OLD_DATA_KEPT');
-  assert.equal(h.writes.length, 0);
-  assert.equal(h.sheets.get('CRM_COMMANDES_RO').getLastRow(), 13);
-  assert.equal(h.oldOrdersSheet.sheetWrites.length, 0);
-});
-
-test('writes a valid snapshot only to the separate owned tab and neutralizes formula-like CRM text', () => {
-  const seed = makeHarness({payload:{}});
-  const row = Array(expectedColumns(seed.context).length).fill('');
-  row[0] = 123; row[6] = '=HYPERLINK("https://invalid.example")';
-  row[7] = '0612345678'; row[10] = '2'; row[11] = '145.5';
-  const h = makeHarness({payload:payloadFor(seed.context, [row])});
-
+test('a valid CSV snapshot replaces A9:M on the same sheet and preserves text/numeric/date types safely', () => {
+  const h = makeHarness({body:csvText([row1])});
+  selectTarget(h);
   assert.equal(h.context.pvROPullOrders_(), 1);
-  assert.equal(h.createdSheetName, 'CRM_COMMANDES_RO');
-  assert.equal(h.writes.length, 2);
-  assert.equal(h.writes[0].sheet, 'CRM_COMMANDES_RO');
-  assert.equal(h.writes[0].row, 1);
-  assert.equal(h.writes[1].sheet, 'CRM_COMMANDES_RO');
-  assert.equal(h.writes[1].row, 2);
-  assert.equal(h.writes[1].values[0][0], 123);
-  assert.equal(h.writes[1].values[0][6], "'=HYPERLINK(\"https://invalid.example\")");
-  assert.equal(h.writes[1].values[0][7], '0612345678');
-  assert.equal(h.writes[1].values[0][10], 2);
-  assert.equal(h.writes[1].values[0][11], 145.5);
-  assert.equal(h.oldOrdersSheet.sheetWrites.length, 0);
-  assert.equal(h.documentValues.pvro_owned_orders_tab_v1, '1');
-  assert.equal(h.requests[0].options.method, 'get');
+  assert.equal(h.writes.length, 1);
+  assert.equal(h.writes[0].row, 9);
+  assert.equal(h.writes[0].col, 1);
+  assert.equal(h.writes[0].numCols, 13);
+  const saved = h.writes[0].values[0];
+  assert.equal(saved[0].toISOString().slice(0,10), '2026-09-25');
+  assert.equal(saved[1].toISOString().slice(0,10), '2026-09-26');
+  assert.equal(saved[2], 'Confirmé');
+  assert.equal(saved[3], "'=1+1");
+  assert.equal(saved[4], '00123');
+  assert.equal(saved[6], '\u200b0612345678');
+  assert.equal(saved[9], 2);
+  assert.equal(saved[10], 145.5);
+  assert.equal(h.a9Formula, '');
+  assert.equal(h.docValues.pvro_a9_last_rows_v1, '1');
+  assert.equal(h.context.pvROSelectCurrentSheet(), 'COMONDES');
+  assert.equal(h.docValues.pvro_a9_last_rows_v1, '1');
+  assert.equal(h.insertedSheets, 0);
 });
 
-test('refuses to take over an existing read-only tab not marked as script-owned', () => {
-  const seed = makeHarness({payload:{}});
-  const row = Array(expectedColumns(seed.context).length).fill('');
-  const h = makeHarness({payload:payloadFor(seed.context, [row])});
-  h.sheets.set('CRM_COMMANDES_RO', h.oldOrdersSheet);
-  expectCode(() => h.context.pvROPullOrders_(), 'SHEET_EXISTS_NOT_OWNED');
-  assert.equal(h.writes.length, 0);
+test('empty or partial responses retain the old formula and do not write to the sheet', () => {
+  for (const [body, code] of [['', 'CSV_EMPTY_OLD_DATA_KEPT'], ['"one","two"', 'CSV_PARTIAL_OLD_DATA_KEPT']]) {
+    const h = makeHarness({body});
+    selectTarget(h);
+    expectCode(() => h.context.pvROPullOrders_(), code);
+    assert.equal(h.writes.length, 0);
+    assert.equal(h.a9Formula, OLD_FORMULA);
+    assert.equal(h.insertedSheets, 0);
+  }
+});
+
+test('a shorter later snapshot blanks only its old A9:M spill tail, not other tabs', () => {
+  const h = makeHarness({body:csvText([row1,row1])});
+  selectTarget(h);
+  assert.equal(h.context.pvROPullOrders_(), 2);
+  assert.equal(h.docValues.pvro_a9_last_rows_v1, '2');
+
+  h.setResponse({body:csvText([row1])});
+  h.writes.length = 0;
+  assert.equal(h.context.pvROPullOrders_(), 1);
+  assert.equal(h.writes.length, 1);
+  assert.equal(h.writes[0].values.length, 2);
+  assert.ok(h.writes[0].values[1].every(value => value === ''));
+  assert.equal(h.docValues.pvro_a9_last_rows_v1, '1');
+  assert.equal(h.insertedSheets, 0);
 });
