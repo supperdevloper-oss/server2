@@ -5,7 +5,8 @@
  * The CRM orders are already present in the existing CRM_COMMANDES tab in the
  * user's workbook. The direct API helper returned HTTP 403, so this version
  * avoids a second API request, copies the 13 columns the old main IMPORTDATA
- * displayed, and matches each CRM Agent by its source and destination headers.
+ * displayed, and matches each CRM Agent by its source header (or documented
+ * export position when that header is absent) and destination AGENT header.
  * It does not add/delete tabs, menus, or triggers;
  * it does not write to the CRM. Only run pvROCopyOrdersToMain when COMONDES is
  * the sheet containing the order headers in row 8.
@@ -17,6 +18,8 @@ const PVRO_TARGET_FIRST_ROW = 9;
 const PVRO_HEADER_ROW = 8;
 const PVRO_WIDTH = 13;
 const PVRO_AGENT_HEADER = 'agent';
+// The archived CRM export's 27-field order schema places agent in column Q.
+const PVRO_SOURCE_AGENT_FALLBACK_COLUMN = 17;
 const PVRO_MAX_ROWS = 40000;
 const PVRO_LAST_ROWS_PROP = 'pvro_copy_to_comondes_last_rows_v1';
 
@@ -37,8 +40,11 @@ function pvROCopyOrdersToMain() {
   // Confirm the ID anchor, but do not reject legitimate CRM header wording changes
   // in B:N; that block's established API order is copied as-is below.
   if (pvRONormalizeHeader_(sourceHeaders[0]) !== 'id') pvROFail_('CRM_COMMANDES_HEADERS_NOT_MATCHED');
-  const sourceAgentColumn = pvROFindUniqueHeaderColumn_(sourceHeaders, PVRO_AGENT_HEADER, 1, 'CRM_AGENT_HEADER_AMBIGUOUS');
-  if (!sourceAgentColumn) pvROFail_('CRM_AGENT_HEADER_NOT_FOUND');
+  const sourceAgentHeaderColumn = pvROFindUniqueHeaderColumn_(sourceHeaders, PVRO_AGENT_HEADER, 1, 'CRM_AGENT_HEADER_AMBIGUOUS');
+  // Prefer an explicit header; if CRM_COMMANDES omits extra headers, use the
+  // documented API export order (agent = Q), not a guessed field from the row.
+  const sourceAgentColumn = sourceAgentHeaderColumn || PVRO_SOURCE_AGENT_FALLBACK_COLUMN;
+  if (sourceLastColumn < sourceAgentColumn) pvROFail_('CRM_AGENT_COLUMN_NOT_FOUND');
   // B:N are the 13 values copied to A:M; the Agent field must be outside that block.
   if (sourceAgentColumn <= PVRO_WIDTH + 1) pvROFail_('CRM_COMMANDES_HEADERS_NOT_MATCHED');
   const targetAgentColumn = pvROFindAgentColumn_(target);

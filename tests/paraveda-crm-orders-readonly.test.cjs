@@ -157,9 +157,17 @@ test('temporarily bypasses city and AGENT dropdowns, copies the CRM agent, then 
   assert.equal(h.validationRestoreCount,2);
 });
 
-test('refuses to write when the CRM source has no unique AGENT header',()=>{
+test('uses the documented Q source field if CRM_COMMANDES omits the AGENT header',()=>{
+  const sourceHeaders=[...SOURCE_HEADERS];sourceHeaders[16]='';
+  const h=makeHarness({sourceHeaders});
+  assert.equal(h.context.pvROCopyOrdersToMain(),1);
+  assert.equal(h.writes[1].col,16);
+  assert.equal(h.writes[1].values[0][0],'Meryam');
+});
+
+test('refuses to write if the documented source AGENT column is absent or ambiguous',()=>{
   const missing=makeHarness({sourceColumns:16});
-  expectCode(()=>missing.context.pvROCopyOrdersToMain(),'CRM_AGENT_HEADER_NOT_FOUND');
+  expectCode(()=>missing.context.pvROCopyOrdersToMain(),'CRM_AGENT_COLUMN_NOT_FOUND');
   assert.equal(missing.writes.length,0);
   const duplicateHeaders=[...SOURCE_HEADERS];duplicateHeaders[18]='agent';
   const duplicate=makeHarness({sourceHeaders:duplicateHeaders});
