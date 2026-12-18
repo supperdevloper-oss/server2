@@ -10,10 +10,11 @@ function makeRow(id,overrides={}){
   const values=[id,'2026-09-25','2026-09-26','Confirmé','=1+1','00123','Aicha',612345678,'Casablanca','Centre',2,145.5,'Produit A','Livrée',0,'','Meryam','','','','','','','','','',''];
   return Object.assign(values,overrides);
 }
-function makeHarness({sourceRows=[makeRow(123)],sourceHeader='id',formula='=IMPORTDATA("https://paraveda.store/api.php?export=csv&token=REDACTED&gscheck=1")',targetHeaders=MAIN_HEADERS,existingTarget={}}={}){
+function makeHarness({sourceRows=[makeRow(123)],sourceHeader='id',formula='=IMPORTDATA("https://paraveda.store/api.php?export=csv&token=REDACTED&gscheck=1")',targetHeaders=MAIN_HEADERS,existingTarget={},rejectValidationAtH18=false}={}){
   const writes=[];const tabsCreated=[];const props={};const cells=new Map();
   let mainLastRow=9,sourceLastRow=1+sourceRows.length;
   let formulaAtA9=formula,maxMainRows=100,maxMainColumns=26;
+  let validationsActive=rejectValidationAtH18,validationClearCount=0,validationRestoreCount=0;
   const key=(r,c)=>`${r}:${c}`;
   targetHeaders.forEach((v,i)=>cells.set(key(8,i+1),v));
   for(const [pos,val] of Object.entries(existingTarget)){
@@ -32,8 +33,22 @@ function makeHarness({sourceRows=[makeRow(123)],sourceHeader='id',formula='=IMPO
         if(rr===9&&cc===1&&formulaAtA9)return '#REF!';
         const v=cells.get(key(rr,cc));return v instanceof Date?v.toISOString().slice(0,10):v==null?'':String(v);
       })),
+      getDataValidations(){
+        const matrix=Array.from({length:numRows},()=>Array(numCols).fill(null));
+        if(rejectValidationAtH18&&row<=18&&row+numRows>18&&col<=8&&col+numCols>8) matrix[18-row][8-col]='strict-rule';
+        return matrix;
+      },
+      clearDataValidations(){validationClearCount++;validationsActive=false;return this;},
+      setDataValidations(matrix){
+        if(rejectValidationAtH18&&row<=18&&row+numRows>18&&col<=8&&col+numCols>8&&matrix[18-row][8-col]==='strict-rule'){
+          validationsActive=true;validationRestoreCount++;
+        }
+        return this;
+      },
       setNumberFormat(){return this;},
-      setValues(matrix){const copy=Array.from(matrix,line=>Array.from(line));writes.push({sheet:'COMONDES',row,col,numRows,numCols,values:copy});
+      setValues(matrix){
+        if(rejectValidationAtH18&&validationsActive&&row<=18&&row+numRows>18&&col<=8&&col+numCols>8) throw new Error('validation rejected H18');
+        const copy=Array.from(matrix,line=>Array.from(line));writes.push({sheet:'COMONDES',row,col,numRows,numCols,values:copy});
         copy.forEach((line,ri)=>line.forEach((v,ci)=>cells.set(key(row+ri,col+ci),v)));
         if(row===9&&col===1)formulaAtA9='';mainLastRow=Math.max(mainLastRow,row+copy.length-1);return this;}
     };}
@@ -61,7 +76,9 @@ function makeHarness({sourceRows=[makeRow(123)],sourceHeader='id',formula='=IMPO
     }},
     Logger:{log(){} }});
   vm.runInContext(source,context,{filename:'Paraveda-CRM-Orders-ReadOnly.gs'});
-  return{context,writes,props,cells,sourceSheet,target,tabsCreated,get formula(){return formulaAtA9;},setSourceRows(rows){sourceRows=rows;sourceLastRow=1+rows.length;}};
+  return{context,writes,props,cells,sourceSheet,target,tabsCreated,get formula(){return formulaAtA9;},
+    get validationClearCount(){return validationClearCount;},get validationRestoreCount(){return validationRestoreCount;},
+    setSourceRows(rows){sourceRows=rows;sourceLastRow=1+rows.length;}};
 }
 function expectCode(fn,code){let e;try{fn();}catch(err){e=err;}assert.ok(e,`expected PV_${code}`);assert.equal(e.message,`PV_${code}`);}
 
@@ -78,6 +95,17 @@ test('one manual function copies CRM_COMMANDES B:N into COMONDES A9:M without AP
   assert.equal(out[11],'Produit A');assert.equal(out[12],'Livrée');
   assert.equal(h.formula,'');assert.equal(h.props.pvro_copy_to_comondes_last_rows_v1,'1');
   assert.deepEqual(h.tabsCreated,[]);assert.equal(/UrlFetchApp|X-Sync-Token|createMenu|newTrigger/.test(source),false);
+});
+
+test('temporarily bypasses the strict H18 dropdown for the imported CRM city and restores it',()=>{
+  const rows=Array.from({length:10},(_,i)=>makeRow(i+1));
+  const h=makeHarness({sourceRows:rows,rejectValidationAtH18:true});
+  assert.equal(h.context.pvROCopyOrdersToMain(),10);
+  assert.equal(h.writes.length,1);
+  assert.equal(h.writes[0].values.length,10);
+  assert.equal(h.cells.get('18:8'),'Casablanca');
+  assert.equal(h.validationClearCount,1);
+  assert.equal(h.validationRestoreCount,1);
 });
 
 test('keeps the main tab unchanged if the CRM_COMMANDES source is empty',()=>{

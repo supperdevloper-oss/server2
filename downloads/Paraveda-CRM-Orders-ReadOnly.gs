@@ -67,8 +67,17 @@ function pvROCopyOrdersToMain() {
   // Replace only the old order spill block. Headers, top summaries, other
   // columns, tabs, formatting, dropdowns, and CRM data remain untouched.
   const destination = target.getRange(PVRO_TARGET_FIRST_ROW, 1, writeRows, PVRO_WIDTH);
-  destination.setNumberFormat('@');
-  destination.setValues(orders);
+  // CRM cities/products/statuses can legitimately be outside the old dropdown
+  // lists. Temporarily remove validations so the complete CRM snapshot can be
+  // written, then restore the user's original dropdown rules immediately.
+  const originalValidations = destination.getDataValidations();
+  destination.clearDataValidations();
+  try {
+    destination.setNumberFormat('@');
+    destination.setValues(orders);
+  } finally {
+    destination.setDataValidations(originalValidations);
+  }
   props.setProperty(PVRO_LAST_ROWS_PROP, String(orderCount));
   target.getRange(PVRO_TARGET_FIRST_ROW, 1, writeRows, 2).setNumberFormat('yyyy-mm-dd');
   target.getRange(PVRO_TARGET_FIRST_ROW, 10, writeRows, 2).setNumberFormat('0.########');
