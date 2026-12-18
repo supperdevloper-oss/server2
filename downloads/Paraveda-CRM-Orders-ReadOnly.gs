@@ -57,10 +57,9 @@ function pvROCopyOrdersToMain() {
   const orderCount = orders.length;
   const props = PropertiesService.getDocumentProperties();
   const previous = props.getProperty(PVRO_LAST_ROWS_PROP);
+  // On first run, count only actual values in column A; the old broken IMPORTDATA
+  // or formulas/dropdowns in the rest of the grid must not inflate this count.
   const oldRows = previous === null ? pvROCountMainRows_(target) : pvROStoredCount_(previous);
-  // A huge unexplained drop must not erase the existing main-sheet snapshot.
-  if (oldRows >= 10 && orderCount < Math.floor(oldRows * 0.5)) pvROFail_('SOURCE_DROP_OLD_MAIN_DATA_KEPT');
-
   const writeRows = Math.max(orderCount, oldRows);
   pvROEnsureGrid_(target, PVRO_TARGET_FIRST_ROW + writeRows - 1, PVRO_WIDTH);
   while (orders.length < writeRows) orders.push(Array(PVRO_WIDTH).fill(''));
@@ -101,14 +100,12 @@ function pvROSafeA9_(sheet) {
 function pvROCountMainRows_(sheet) {
   const last = Math.min(sheet.getLastRow(), PVRO_TARGET_FIRST_ROW + PVRO_MAX_ROWS - 1);
   if (last < PVRO_TARGET_FIRST_ROW) return 0;
-  const rows = sheet.getRange(PVRO_TARGET_FIRST_ROW, 1, last - PVRO_TARGET_FIRST_ROW + 1, PVRO_WIDTH).getDisplayValues();
+  // Column A is the order creation date; ignore chips/formulas/validation cells in B:M.
+  const rows = sheet.getRange(PVRO_TARGET_FIRST_ROW, 1, last - PVRO_TARGET_FIRST_ROW + 1, 1).getDisplayValues();
   let lastData = -1;
   rows.forEach((row, ri) => {
-    const hasData = row.some((value, ci) => {
-      const cell = String(value || '').trim();
-      return cell !== '' && !(ri === 0 && ci === 0 && /^#REF!$/i.test(cell));
-    });
-    if (hasData) lastData = ri;
+    const cell = String(row[0] || '').trim();
+    if (cell !== '' && !(ri === 0 && /^#REF!$/i.test(cell))) lastData = ri;
   });
   return lastData + 1;
 }

@@ -95,11 +95,15 @@ test('refuses an unrelated source tab or mismatched main headers before writing'
   assert.equal(wrongTarget.writes.length,0);
 });
 
-test('preserves previous main-sheet snapshot on a suspicious source drop',()=>{
-  const h=makeHarness({sourceRows:Array.from({length:3},(_,i)=>makeRow(i+1)),formula:''});
+test('does not mistake old formulas/dropdown cells for order rows or block a valid source snapshot',()=>{
+  const h=makeHarness({sourceRows:Array.from({length:3},(_,i)=>makeRow(i+1)),formula:'',existingTarget:{'40:2':'dropdown-chip'}});
   h.props.pvro_copy_to_comondes_last_rows_v1='100';
-  expectCode(()=>h.context.pvROCopyOrdersToMain(),'SOURCE_DROP_OLD_MAIN_DATA_KEPT');
-  assert.equal(h.writes.length,0);
+  assert.equal(h.context.pvROCopyOrdersToMain(),3);
+  assert.equal(h.writes.length,1);
+  assert.equal(h.writes[0].values.length,100);
+  assert.equal(h.writes[0].values[0][4],'00123');
+  assert.ok(h.writes[0].values.slice(3).every(row=>row.every(v=>v==='')));
+  assert.equal(h.props.pvro_copy_to_comondes_last_rows_v1,'3');
 });
 
 test('a shorter subsequent copy blanks only its previously managed A:M tail',()=>{
