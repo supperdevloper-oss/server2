@@ -34,7 +34,9 @@ function pvROCopyOrdersToMain() {
   const sourceLastColumn = source.getLastColumn();
   if (sourceLastColumn < PVRO_WIDTH + 1) pvROFail_('CRM_COMMANDES_HEADERS_NOT_MATCHED');
   const sourceHeaders = source.getRange(1, 1, 1, sourceLastColumn).getDisplayValues()[0];
-  if (!pvROValidSourceHeaders_(sourceHeaders)) pvROFail_('CRM_COMMANDES_HEADERS_NOT_MATCHED');
+  // Confirm the ID anchor, but do not reject legitimate CRM header wording changes
+  // in B:N; that block's established API order is copied as-is below.
+  if (pvRONormalizeHeader_(sourceHeaders[0]) !== 'id') pvROFail_('CRM_COMMANDES_HEADERS_NOT_MATCHED');
   const sourceAgentColumn = pvROFindUniqueHeaderColumn_(sourceHeaders, PVRO_AGENT_HEADER, 1, 'CRM_AGENT_HEADER_AMBIGUOUS');
   if (!sourceAgentColumn) pvROFail_('CRM_AGENT_HEADER_NOT_FOUND');
   // B:N are the 13 values copied to A:M; the Agent field must be outside that block.
@@ -107,14 +109,6 @@ function pvROValidMainHeaders_(sheet) {
 function pvRONormalizeHeader_(value) {
   return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .toLowerCase().replace(/[^a-z0-9]/g, '');
-}
-
-function pvROValidSourceHeaders_(headers) {
-  // The source's A:N must be the known CRM orders layout: ID + the 13 A:M fields.
-  const expected = ['id','datecreation','dateconfirmation','statut','remarques','idcmd','nom',
-    'telephone','ville','adresse','qte','prix','produit','livraison'];
-  return !!headers && headers.length >= expected.length &&
-    expected.every((header, index) => pvRONormalizeHeader_(headers[index]) === header);
 }
 
 function pvROFindUniqueHeaderColumn_(headers, name, firstColumn, ambiguousCode) {

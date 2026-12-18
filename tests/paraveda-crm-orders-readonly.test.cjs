@@ -119,6 +119,15 @@ test('keeps each CRM agent aligned with its corresponding order row',()=>{
   assert.deepEqual(h.writes[1].values,[['Agent CRM A'],['Agent CRM B']]);
 });
 
+test('accepts CRM header labels that differ after the ID anchor',()=>{
+  const sourceHeaders=[...SOURCE_HEADERS];
+  sourceHeaders[1]='Créée le';sourceHeaders[2]='Confirmée le';sourceHeaders[3]='Statut commande';
+  const h=makeHarness({sourceHeaders});
+  assert.equal(h.context.pvROCopyOrdersToMain(),1);
+  assert.equal(h.writes[0].values[0][0].toISOString().slice(0,10),'2026-09-25');
+  assert.equal(h.writes[1].values[0][0],'Meryam');
+});
+
 test('finds source and destination AGENT fields by their headers, not assumed column letters',()=>{
   const sourceHeaders=[...SOURCE_HEADERS];sourceHeaders[16]='link';sourceHeaders[18]='agent';
   const targetHeaders=[...MAIN_HEADERS];targetHeaders[15]='LINK';targetHeaders[16]='AGENT';
