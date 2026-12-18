@@ -4,8 +4,9 @@
  *
  * The CRM orders are already present in the existing CRM_COMMANDES tab in the
  * user's workbook. The direct API helper returned HTTP 403, so this version
- * avoids a second API request and copies the exact 13 columns the old main
- * IMPORTDATA formula displayed. It does not add/delete tabs, menus, or triggers;
+ * avoids a second API request, copies the 13 columns the old main IMPORTDATA
+ * displayed, and matches each CRM Agent by its source and destination headers.
+ * It does not add/delete tabs, menus, or triggers;
  * it does not write to the CRM. Only run pvROCopyOrdersToMain when COMONDES is
  * the sheet containing the order headers in row 8.
  */
@@ -15,10 +16,12 @@ const PVRO_SOURCE_FIRST_ROW = 2;
 const PVRO_TARGET_FIRST_ROW = 9;
 const PVRO_HEADER_ROW = 8;
 const PVRO_WIDTH = 13;
+const PVRO_AGENT_HEADER = 'agent';
 const PVRO_MAX_ROWS = 40000;
 const PVRO_LAST_ROWS_PROP = 'pvro_copy_to_comondes_last_rows_v1';
 
-// The only function to run. Copies source columns B:N to the original A9:M.
+// The only function to run. Copies source columns B:N to A9:M and writes each
+// source row's Agent into the matching AGENT cell in that same destination row.
 function pvROCopyOrdersToMain() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) pvROFail_('NO_SPREADSHEET');
@@ -28,9 +31,16 @@ function pvROCopyOrdersToMain() {
   if (!target) pvROFail_('COMONDES_TAB_NOT_FOUND');
   if (!pvROValidMainHeaders_(target)) pvROFail_('COMONDES_HEADERS_NOT_MATCHED');
   if (!pvROSafeA9_(target)) pvROFail_('A9_HAS_DIFFERENT_FORMULA');
-  if (String(source.getRange(1, 1).getDisplayValue() || '').trim().toLowerCase() !== 'id') {
-    pvROFail_('CRM_COMMANDES_HEADERS_NOT_MATCHED');
-  }
+  const sourceLastColumn = source.getLastColumn();
+  if (sourceLastColumn < PVRO_WIDTH + 1) pvROFail_('CRM_COMMANDES_HEADERS_NOT_MATCHED');
+  const sourceHeaders = source.getRange(1, 1, 1, sourceLastColumn).getDisplayValues()[0];
+  if (!pvROValidSourceHeaders_(sourceHeaders)) pvROFail_('CRM_COMMANDES_HEADERS_NOT_MATCHED');
+  const sourceAgentColumn = pvROFindUniqueHeaderColumn_(sourceHeaders, PVRO_AGENT_HEADER, 1, 'CRM_AGENT_HEADER_AMBIGUOUS');
+  if (!sourceAgentColumn) pvROFail_('CRM_AGENT_HEADER_NOT_FOUND');
+  // B:N are the 13 values copied to A:M; the Agent field must be outside that block.
+  if (sourceAgentColumn <= PVRO_WIDTH + 1) pvROFail_('CRM_COMMANDES_HEADERS_NOT_MATCHED');
+  const targetAgentColumn = pvROFindAgentColumn_(target);
+  if (!targetAgentColumn) pvROFail_('AGENT_HEADER_NOT_FOUND');
 
   const lastSourceRow = source.getLastRow();
   if (lastSourceRow < PVRO_SOURCE_FIRST_ROW) pvROFail_('CRM_COMMANDES_HAS_NO_ORDERS');
@@ -38,10 +48,11 @@ function pvROCopyOrdersToMain() {
   if (sourceCount > PVRO_MAX_ROWS) pvROFail_('TOO_MANY_SOURCE_ROWS');
 
   // Read visible text as well as values to preserve phone strings/leading zeros.
-  const sourceBlock = source.getRange(PVRO_SOURCE_FIRST_ROW, 1, sourceCount, PVRO_WIDTH + 1);
+  const sourceBlock = source.getRange(PVRO_SOURCE_FIRST_ROW, 1, sourceCount, Math.max(PVRO_WIDTH + 1, sourceAgentColumn));
   const raw = sourceBlock.getValues();
   const display = sourceBlock.getDisplayValues();
   const orders = [];
+  const agents = [];
   for (let r = 0; r < sourceCount; r++) {
     // Source A is the CRM order ID. Blank/format-only rows are ignored.
     if (!String(display[r][0] || '').trim()) continue;
@@ -51,6 +62,7 @@ function pvROCopyOrdersToMain() {
       out.push(pvROCell_(raw[r][c + 1], display[r][c + 1], c, ss.getSpreadsheetTimeZone()));
     }
     orders.push(out);
+    agents.push(pvROCell_(raw[r][sourceAgentColumn - 1], display[r][sourceAgentColumn - 1], PVRO_WIDTH + 1, ss.getSpreadsheetTimeZone()));
   }
   if (!orders.length) pvROFail_('CRM_COMMANDES_HAS_NO_ORDERS');
 
@@ -61,42 +73,78 @@ function pvROCopyOrdersToMain() {
   // or formulas/dropdowns in the rest of the grid must not inflate this count.
   const oldRows = previous === null ? pvROCountMainRows_(target) : pvROStoredCount_(previous);
   const writeRows = Math.max(orderCount, oldRows);
-  pvROEnsureGrid_(target, PVRO_TARGET_FIRST_ROW + writeRows - 1, PVRO_WIDTH);
+  pvROEnsureGrid_(target, PVRO_TARGET_FIRST_ROW + writeRows - 1, Math.max(PVRO_WIDTH, targetAgentColumn));
   while (orders.length < writeRows) orders.push(Array(PVRO_WIDTH).fill(''));
+  while (agents.length < writeRows) agents.push('');
 
-  // Replace only the old order spill block. Headers, top summaries, other
-  // columns, tabs, formatting, dropdowns, and CRM data remain untouched.
+  // Map the CRM's Agent value to the detected destination AGENT header.
+  // Other extra columns and all other tabs are left untouched.
   const destination = target.getRange(PVRO_TARGET_FIRST_ROW, 1, writeRows, PVRO_WIDTH);
-  // CRM cities/products/statuses can legitimately be outside the old dropdown
-  // lists. Temporarily remove validations so the complete CRM snapshot can be
-  // written, then restore the user's original dropdown rules immediately.
-  const originalValidations = destination.getDataValidations();
-  destination.clearDataValidations();
-  try {
-    destination.setNumberFormat('@');
-    destination.setValues(orders);
-  } finally {
-    destination.setDataValidations(originalValidations);
-  }
+  const agentDestination = target.getRange(PVRO_TARGET_FIRST_ROW, targetAgentColumn, writeRows, 1);
+  pvROWritePreservingValidations_(destination, orders);
+  pvROWritePreservingValidations_(agentDestination, agents.map(agent => [agent]));
+
   props.setProperty(PVRO_LAST_ROWS_PROP, String(orderCount));
   target.getRange(PVRO_TARGET_FIRST_ROW, 1, writeRows, 2).setNumberFormat('yyyy-mm-dd');
   target.getRange(PVRO_TARGET_FIRST_ROW, 10, writeRows, 2).setNumberFormat('0.########');
+  target.getRange(PVRO_TARGET_FIRST_ROW, targetAgentColumn, writeRows, 1).setNumberFormat('@');
   SpreadsheetApp.flush();
-  try { ss.toast('تم نسخ ' + orderCount + ' طلبية إلى COMONDES!A9:M', 'Paraveda CRM', 6); } catch (_) {}
+  try { ss.toast('تم نسخ ' + orderCount + ' طلبية مع AGENT ديالها إلى COMONDES', 'Paraveda CRM', 6); } catch (_) {}
   return orderCount;
 }
 
 function pvROValidMainHeaders_(sheet) {
   const values = sheet.getRange(PVRO_HEADER_ROW, 1, 1, PVRO_WIDTH).getDisplayValues()[0];
   if (!values || values.length !== PVRO_WIDTH) return false;
-  const clean = value => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase().replace(/[^a-z0-9]/g, '');
-  const actual = values.map(clean);
+  const actual = values.map(pvRONormalizeHeader_);
   const expected = [
     ['date'], ['date'], ['confirmation'], ['remarques'], ['id'], ['nomprenom'], ['telephone'],
     ['ville'], ['adress','adresse'], ['qte','quantite'], ['prix'], ['produit'], ['suivie','livraison']
   ];
   return actual.every((value, i) => expected[i].includes(value));
+}
+
+function pvRONormalizeHeader_(value) {
+  return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function pvROValidSourceHeaders_(headers) {
+  // The source's A:N must be the known CRM orders layout: ID + the 13 A:M fields.
+  const expected = ['id','datecreation','dateconfirmation','statut','remarques','idcmd','nom',
+    'telephone','ville','adresse','qte','prix','produit','livraison'];
+  return !!headers && headers.length >= expected.length &&
+    expected.every((header, index) => pvRONormalizeHeader_(headers[index]) === header);
+}
+
+function pvROFindUniqueHeaderColumn_(headers, name, firstColumn, ambiguousCode) {
+  const matches = [];
+  headers.forEach((header, index) => {
+    if (pvRONormalizeHeader_(header) === name) matches.push(firstColumn + index);
+  });
+  if (matches.length > 1) pvROFail_(ambiguousCode);
+  return matches.length ? matches[0] : 0;
+}
+
+function pvROFindAgentColumn_(sheet) {
+  const lastColumn = sheet.getLastColumn();
+  if (lastColumn <= PVRO_WIDTH) return 0;
+  const headers = sheet.getRange(PVRO_HEADER_ROW, PVRO_WIDTH + 1, 1, lastColumn - PVRO_WIDTH).getDisplayValues()[0];
+  return pvROFindUniqueHeaderColumn_(headers, PVRO_AGENT_HEADER, PVRO_WIDTH + 1, 'AGENT_HEADER_AMBIGUOUS');
+}
+
+// Temporarily remove only the target block's validation rules so imported CRM
+// values (for example a city/agent absent from a dropdown list) can be stored;
+// restore the exact original dropdown rules whether the write succeeds or fails.
+function pvROWritePreservingValidations_(range, values) {
+  const original = range.getDataValidations();
+  range.clearDataValidations();
+  try {
+    range.setNumberFormat('@');
+    range.setValues(values);
+  } finally {
+    range.setDataValidations(original);
+  }
 }
 
 // Only accept the old paraveda.store IMPORTDATA in A9, or an already-replaced/blank A9.
